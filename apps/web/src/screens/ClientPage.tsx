@@ -215,7 +215,7 @@ function Documents({ T, e, c, openDoc }: Ctx & { openDoc: (id: string) => void }
       : <div className="dgrid">{ds.map((d) => { const v = T.verdict(d), inner = <><div className="thumb docph"><Icon name="file" /></div><div className="tx"><div className="row" style={{ gap: 6 }}><b className="trunc" style={{ maxWidth: "60%" }}>{formLabel(d.form)}</b><span className="sp" /><DocChip state={d.state} d={d} /></div><div className="small muted trunc">{d.payer || "Unknown payer"} · {d.year || "no year"}</div>
           <div className="small faint">{when(T, d.at)} · {CHANNEL[d.channel] || d.channel}{d.stripped ? " · copy deleted " + rel(T, d.stripped) : d.deliveredAt ? " · handed off" : ""}</div>
           <div className="small" style={{ marginTop: 6 }}>{([["Right document", v.doc], ["Right information", v.info], ["Clear to read", v.clear]] as [string, { ok: boolean | null; why: string }][]).map(([k, x]) => <div key={k} className="row" style={{ gap: 6, flexWrap: "nowrap" }} title={x.why}><span className={"dots3"}><i className={x.ok === true ? "ok" : x.ok === false ? "no" : ""} /></span>{k}{x.ok === false ? <span className="muted trunc">: {x.why}</span> : null}</div>)}</div></div></>;
-        return <button key={d.id} className="dcard" aria-label={"Open " + formLabel(d.form) + (d.payer ? " from " + d.payer : "")} onClick={() => openDoc(d.id)}>{inner}</button>; })}</div>}
+        return <button key={d.id} className="dcard" title={"Open " + formLabel(d.form) + (d.payer ? " from " + d.payer : "")} onClick={() => openDoc(d.id)}><span className="sr">Open </span>{inner}</button>; })}</div>}
   </>;
 }
 

@@ -244,7 +244,7 @@ tr.click:focus-visible,[role=button]:focus-visible{outline:2px solid var(--ink);
 .tile.on{border-color:var(--ink);background:var(--tint)}
 .tile.on:before{content:"✓ ";font-weight:800}
 .btn.dis{opacity:.6;pointer-events:none}
-.navsec{font-size:10.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#6F7F97;padding:14px 12px 4px}
+.navsec{font-size:10.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#8C9AB0;padding:14px 12px 4px}   /* 5.6:1 on the sidebar (axe: 4.5:1 for small text) */
 .demo summary{color:#9DB0A6;font-size:10.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;cursor:pointer;list-style:none}.demo summary::-webkit-details-marker{display:none}.demo summary:after{content:" +";opacity:.7}.demo[open] summary:after{content:""}
 .demoin{display:flex;flex-direction:column;gap:8px;margin-top:8px}
 .banner.info{background:#EEF1F6;color:#17406F}
@@ -444,3 +444,7 @@ ol.steps li+li:before{content:"\203A";margin-right:6px;color:var(--faint)}
 .filepick:focus-within{outline:3px solid var(--ink);outline-offset:3px}
 /* Phone: the pilot's measures stack, one measure to a block, each figure with its own label. */
 @media(max-width:640px){.mtbl thead{display:none}.mtbl,.mtbl tbody,.mtbl tr,.mtbl td{display:block;width:100%}.mtbl tr{padding:10px 14px;border-bottom:1px solid var(--line2)}.mtbl td{border:0;padding:2px 0;text-align:left!important}.mtbl td[data-label]::before{content:attr(data-label) ": ";color:var(--slate);font-weight:600}}
+
+/* Accessibility sweep: the page and any table that scrolls sideways can take the keyboard, and show it. */
+main.scroll:focus{outline:none}main.scroll:focus-visible{outline:2px solid var(--ink);outline-offset:-2px}
+.tbl:focus-visible,.plangrid:focus-visible{outline:2px solid var(--ink);outline-offset:2px}

@@ -113,12 +113,24 @@ export function Banners() {
 export function Page({ title, actions, children }: { title: string; actions?: ReactNode; children: ReactNode }) {
   const [navOpen, setNavOpen] = useState(false);
   useEffect(() => { document.title = title + " · Tallyhound"; }, [title]);
+  // A table that has to scroll sideways (a phone, a wide table) can take the keyboard, and says what it is. One that fits is left alone,
+  // so nobody tabs through tables for nothing (axe: scrollable-region-focusable).
+  useEffect(() => {
+    const root = document.getElementById("scroll"); if (!root || typeof MutationObserver === "undefined") return;
+    const fix = () => root.querySelectorAll<HTMLElement>(".tbl, .plangrid").forEach((n) => {
+      if (n.scrollWidth > n.clientWidth + 1) { if (n.tabIndex !== 0) n.tabIndex = 0; if (n.classList.contains("tbl") && !n.getAttribute("aria-label")) { n.setAttribute("role", "region"); n.setAttribute("aria-label", "Table. Scroll sideways to see all of it"); n.dataset.scrolls = "1"; } }
+      else if (n.dataset.scrolls || n.tabIndex === 0) { n.removeAttribute("tabindex"); if (n.dataset.scrolls) { n.removeAttribute("role"); n.removeAttribute("aria-label"); delete n.dataset.scrolls; } }
+    });
+    const mo = new MutationObserver(fix); mo.observe(root, { childList: true, subtree: true }); window.addEventListener("resize", fix); fix();
+    return () => { mo.disconnect(); window.removeEventListener("resize", fix); };
+  }, []);
   return <>
     <Side open={navOpen} onClose={() => setNavOpen(false)} />
     <div className="main">
       <div className="topbar"><button className="btn icon ghost menu" aria-label="Menu" onClick={() => setNavOpen(true)}><Icon name="menu" /></button><h2 className="hide-s" style={{ whiteSpace: "nowrap" }}>{title}</h2><Search /><span className="sp" />{actions}<Bell /></div>
       <Banners />
-      <div className="scroll" id="scroll"><div className="page col" style={{ gap: 20 }}>{children}</div></div>
+      {/* The page's content is the main landmark, and it can take the keyboard so a page with nothing to tab to still scrolls (axe: scrollable-region-focusable). */}
+      <main className="scroll" id="scroll" tabIndex={0} aria-label={title}><div className="page col" style={{ gap: 20 }}>{children}</div></main>
     </div>
   </>;
 }
