@@ -106,3 +106,14 @@ scene("v2: with the mail service, a preparer connects their own mailbox in one v
   await page.goto(W.url + "/settings?tab=mailbox"); await page.getByRole("button", { name: "Disconnect" }).click(); await page.getByText(/^Disconnected\. No more letters go from that mailbox/).waitFor(); assert.equal(W.layer.assistants.size, 0); await page.getByText("Your mailbox is not connected").waitFor();
   assert.equal(await page.getByText(/problem|went wrong/i).count(), 0);
 }, { layer: true });
+
+// Review: a reply can still suggest a document in an email-first firm ("I started a side business"). The suggestion has a place to be
+// added or dismissed, so it never sits in the waiting count for good.
+scene("v2: a document a reply suggests can be found from Home and dismissed, and then nothing waits for it", async (W) => {
+  const { firmId, ownerId } = await emailFirm(W);
+  const eid = await W.app.staff(firmId, ownerId, (T: Engine) => { const c = T.S.clients[0]; T.inboundReply(c.id, "I started a side business this year", null, c.email); return T.engOf(c.id).id; }) as string;
+  const page = await W.signIn("pat1@firm1.test"); await page.goto(W.url + "/clients/" + eid + "?tab=suggested");
+  await page.getByRole("tab", { name: /Suggested/ }).waitFor(); await page.getByRole("button", { name: "Dismiss" }).first().click();
+  for (let i = 0; i < 60; i++) { const T: Engine = await W.state(firmId); if (!T.recommend(eid).add.length) break; await new Promise((r) => setTimeout(r, 50)); }
+  assert.equal(((await W.state(firmId)) as Engine).recommend(eid).add.length, 0, "the suggestion could not be cleared");
+});

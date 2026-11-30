@@ -40,6 +40,24 @@ for (const letters of [false, true]) scene("T-52: an HTML payload planted in eve
   }
 }, { letters });
 
+// Audit: the two screens outside the signed-in app, the sign-in page and the lock screen (an ended trial), get the same sweep: a payload in
+// the firm's name shows as text and never runs, no inline script, and no retired word. They are not in ROUTES because they are states,
+// not addresses.
+export const OUTSIDE = ["/signin", "lock"];
+scene("audit: the sign-in page and the lock screen pass the markup and vocabulary sweep", async (W) => {
+  const { firmId, ownerId } = await busyEmailFirm(W);
+  await W.app.staff(firmId, ownerId, (T: Engine) => { T.S.firm.name = "Firm " + PAYLOAD; T.S.firm.sender = "Sender " + PAYLOAD; });
+  const check = async (page: Awaited<ReturnType<World["signIn"]>>, where: string) => {
+    const r = await page.evaluate(() => ({ pwned: (window as unknown as { __pwned?: number }).__pwned, imgs: document.querySelectorAll('img[src="x"]').length, scripts: [...document.querySelectorAll("script")].filter((s) => !s.src).length, text: document.body.innerText }));
+    assert.equal(r.pwned, undefined, where + ": the payload ran"); assert.equal(r.imgs, 0, where + ": the payload became an image"); assert.equal(r.scripts, 0, where + ": an inline script is on the page");
+    const low = r.text.toLowerCase().replace(/review queue/g, " "); for (const w of BANNED) assert.ok(!new RegExp("\\b" + w + "\\b").test(low), where + ' says "' + w + '"');
+  };
+  const page = await W.signIn("pat1@firm1.test");
+  await W.app.staff(firmId, ownerId, (T: Engine) => { T.billing().state = "expired"; });
+  await page.goto(W.url + "/"); await page.getByRole("heading", { level: 1, name: "Your free trial has ended" }).waitFor(); await check(page, "lock");
+  await page.context().clearCookies(); await page.goto(W.url + "/signin"); await page.waitForTimeout(200); await check(page, "/signin");
+}, { letters: true });
+
 // v2 (docs/V2.md): an email-first firm sends no texts, so no screen talks about them. And the mail layer's name is on no screen.
 scene("v2: for an email-first firm no screen mentions texting, text consent or the carriers, and none uses a retired word", async (W) => {
   const { firmId } = await busyEmailFirm(W), page = await W.signIn("pat1@firm1.test");

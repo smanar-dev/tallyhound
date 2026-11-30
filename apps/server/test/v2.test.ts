@@ -96,13 +96,18 @@ for (const kind of KINDS) {
 
   test(name("scenarios 5 to 9: replies arrive signed from the layer and follow the reply table; a forged, stale or repeated call does nothing"), async () => {
     const x = await firm(kind), { H } = x; await x.goFetch(); const T0 = await x.state(), as = [...H.layer.assistants.keys()][0]!, eid = T0.S.engs[0].id;
-    const reply = (id: string, text: string, more: Record<string, unknown> = {}) => H.layerPost({ id, type: "reply", assistant_id: as, from: "Maria Garcia <maria@x.example>", text, ...more });
+    // A real reply comes on the thread the letter started (contract: thread_id); that is what lets Tallyhound believe the From line.
+    const thread = H.layer.letters.find((l) => l.to === "maria@x.example")!.thread;
+    const reply = (id: string, text: string, more: Record<string, unknown> = {}) => H.layerPost({ id, type: "reply", assistant_id: as, from: "Maria Garcia <maria@x.example>", text, thread_id: thread, ...more });
     const open = async (kind2: string) => (await x.state()).S.tasks.filter((t: any) => t.status === "open" && t.engId === eid && t.kind === kind2);
     // Who is calling is checked before anything is read.
     assert.equal((await H.layerPost({ id: "r0", type: "reply", assistant_id: as, from: "maria@x.example", text: "hello" }, "wrong-secret")).statusCode, 401);
     assert.equal((await H.layerPost({ id: "r0", type: "reply", assistant_id: as, from: "maria@x.example", text: "hello" }, undefined, new Date(Date.now() - 20 * 60000))).statusCode, 401);
     assert.equal((await H.layerPost({ id: "r0", type: "reply", assistant_id: "as-nobody", from: "maria@x.example", text: "hello" })).statusCode, 202);
     assert.equal((await reply("r-stranger", "I am not a client", { from: "stranger@elsewhere.example" })).statusCode, 200); assert.equal((await x.state()).S.msgs.filter((m: any) => m.dir === "in").length, 0, "a sender who is not on the client list was read");
+    // Red team: a forged From with no thread and no sender check is never filed to Maria and changes nothing; it waits for a person.
+    assert.equal((await H.layerPost({ id: "forged", type: "reply", assistant_id: as, from: "Maria Garcia <maria@x.example>", text: "Please stop emailing me." })).statusCode, 200);
+    { const T1 = await x.state(); assert.notEqual(T1.client(T1.S.engs[0].clientId).emailOff, true, "a forged stop silenced Maria"); assert.equal(T1.S.msgs.filter((m: any) => m.dir === "in").length, 0, "a forged reply was filed to Maria"); }
     // 8: a tax question. Passed on, and the reply gives no advice.
     const n0 = H.layer.letters.length; assert.equal((await reply("r1", "can I deduct my home office?\n\nOn Mon, Jan 25, 2027 Pat Owner wrote:\n> Hi Maria,\n> we still need")).statusCode, 200); await H.worker.pass();
     assert.equal((await open("question")).length, 1); const ack = H.layer.letters[n0]!; assert.match(ack.body, /^Hi Maria,\n\nGood question\. I've passed it to Pat/); assert.ok(!/deduct|you can|you should/i.test(ack.body)); assert.ok(!(await x.state()).S.msgs.some((m: any) => m.dir === "in" && /wrote:|> Hi/.test(m.body)), "the quoted letter was kept as the client's words");
@@ -113,9 +118,10 @@ for (const kind of KINDS) {
     await reply("r2", "Can I send the W-2 after the 15th?"); let T = await x.state(); const st = T.S.tasks.find((t: any) => t.kind === "step" && t.status === "open"); assert.ok(st); assert.equal(T.holdOf(T.itemsOf(eid).find((i: any) => i.form === "W2"), T.eng(eid)), null);
     assert.equal((await x.owner.post("/api/act", { fn: "decideTask", args: [st.id, "apply_step", null] })).status, 200); await H.worker.pass(); T = await x.state(); assert.equal(T.holdOf(T.itemsOf(eid).find((i: any) => i.form === "W2"), T.eng(eid)).reason, "client_date");
     assert.equal([...H.layer.tasks.values()].find((t) => /W-2/.test(t.title))!.status, "On hold");
-    // 5: "sent it", nothing arrived. The link once; the layer's own reading is used when ours has none.
-    x.reading.text = null; const n1 = H.layer.letters.length; await reply("r3", "all done on my side", { proposed_status: "Completed" }); await H.worker.pass(); assert.equal(H.layer.letters.length, n1 + 1); assert.match(H.layer.letters[n1]!.body, /Could you upload it here\? https:\/\//);
-    await reply("r4", "all done on my side", { proposed_status: "Completed" }); await H.worker.pass(); assert.equal(H.layer.letters.length, n1 + 1, "the link was sent a second time"); assert.equal((await open("question")).length, 2);
+    // 5: the layer's own reading ("Completed") is never acted on (CLAUDE.md: never read a decision out of the layer; audit). With no reading
+    // of ours, a person reads the reply: it goes to the queue, and nothing is sent on the layer's word.
+    x.reading.text = null; const n1 = H.layer.letters.length; await reply("r3", "all done on my side", { proposed_status: "Completed" }); await H.worker.pass();
+    assert.ok(!H.layer.letters.slice(n1).some((l) => /Could you upload it here/.test(l.body)), "the layer's reading was acted on"); assert.equal((await open("question")).length, 2);
     // 6: a PDF attached to the reply is imported, sniffed and counted; with no bytes handed over, a person is asked to forward it.
     x.reading.doc = { ...W2, form: "1098", payer: "Hillcrest Mortgage" }; const pdf = pdfPagesWith([["Form 1098 Mortgage Interest Statement 2026"]]);
     await reply("r5", "here it is", { attachment_count: 1, attachments: [{ name: "1098.pdf", content_type: "application/pdf", content_base64: pdf.toString("base64") }] }); await H.worker.pass();

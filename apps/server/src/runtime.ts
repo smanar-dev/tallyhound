@@ -47,6 +47,23 @@ function diskBucket(dir: string) {
 // A provider that has not been connected yet. The pipeline records the failure and tells the firm; nothing is pretended.
 const notConnected = (what: string): Sender => ({ async send() { throw new Error(what + " is not connected yet"); } });
 
+/** The mail layer's operator checks (preflight, admin). They read the layer's own settings, so they live here, where CLAUDE.md lets its name
+    appear; preflight.ts and admin.ts only see "the mail layer" (audit). */
+export const layerOps = {
+  real: (get: (k: string) => string = env) => get("TH_MAIL_LAYER") === "neeter",
+  hookPath: "/hooks/neeter",
+  pingSecret: () => env("NEETER_WEBHOOK_SECRET"),
+  polled: () => env("NEETER_REPLIES") === "poll",
+  /** The layer's settings checked for sense. Throws a sentence when one is wrong; returns notes for the operator when all are right. */
+  settings(get: (k: string) => string = env): string {
+    if (get("TH_MAIL_LAYER") === "fake") return "the stand-in, held in memory. For a trial run only";
+    const poll = get("NEETER_REPLIES") === "poll", app = get("APP_URL").replace(/\/$/, "");
+    const miss = ["NEETER_BASE_URL", "NEETER_PARTNER_KEY"].concat(poll ? [] : ["NEETER_WEBHOOK_SECRET"]).filter((k) => !get(k)); if (miss.length) throw new Error("missing " + miss.join(", "));
+    if (!/^https:\/\//.test(get("NEETER_BASE_URL"))) throw new Error("the mail layer's base address must start with https://");
+    if (!poll && get("NEETER_WEBHOOK_SECRET").length < 32) throw new Error("the mail layer's webhook secret is shorter than 32 characters");
+    return ["letters " + (get("NEETER_SEND") === "due_date" ? "by DUE DATE (the layer's own wording; pilot stopgap)" : "sent in Tallyhound's words"), "replies " + (poll ? "fetched by the timer" : "pushed to " + app + "/hooks/neeter")].join("; ");
+  }
+};
 export function runtime() {
   // A .env file beside package.json is read when there is one, so running locally needs no extra step. Variables already set win.
   if (process.env.NODE_ENV !== "production" && existsSync(join(ROOT, ".env"))) process.loadEnvFile(join(ROOT, ".env"));

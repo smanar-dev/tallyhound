@@ -30,6 +30,7 @@ An owner changes the four document times on Settings, Security and data. "Delete
 ## What Tallyhound never holds
 
 * **Social Security numbers, card numbers, bank account and routing numbers.** If a client types one into a text or an email, it is cut out before the message is stored and before the model sees it (`scrub` in the engine). The firm sees "[SSN removed]".
+  It also catches nine bare digits, SSNs written with spaces or other dashes, and a date next to "born", "birth" or "DOB". The same scrub runs on the queued copy of an inbound email or text before it is sealed (`scrubEvent` in apps/server/src/queue.ts), on every prompt built from a client's words (packages/core/pipeline.js), and on free text staff type (notes, payer and document names, contact names). Files are documents and are handled by the document rules, not scrubbed.
 * **Columns such as SSN, date of birth, fee, AGI, refund, bank account in an imported client list.** They are recognised by their header or their contents, shown as "Never imported", and not read.
 * **Amounts and box values from documents.** The model is asked whether the document is the right one and readable. It is not asked for the numbers and there is no field to put them in.
 * **Passwords.** Staff sign in by emailed link or their identity provider. A locked PDF gets a request for an unlocked copy.
@@ -59,6 +60,7 @@ The honest limit: the document images themselves contain Social Security numbers
 
 * **Texts:** Twilio signs every webhook. A call with a missing or wrong signature is rejected before anything is read (`verifySignature`). Photos are fetched from Twilio and then deleted there.
 * **Email:** the receiving server checks SPF, DKIM and DMARC. Mail that fails, including mail that claims to be from a known client, is not filed to that client. It waits for a person with the reason shown. Nothing is sent in reply.
+* **Whose verdict counts (November 2026 red team):** only the `Authentication-Results` header our own receiving server wrote is read (`TH_INBOUND_AUTHSERV`); one a sender wrote is ignored, and until the setting is made every email waits for a person. A reply through the mail layer is filed to a client only when it came on the thread Tallyhound started with them or the layer says the provider's own checks passed (`thread_id`, `sender_verified` in the contract).
 * **Unknown senders:** their files are kept for a person to file (a spouse writing from another address is common), capped at 20 files per firm per day so a stranger cannot run up the bill.
 * **Files:** only photos and PDFs are opened. Anything else gets a polite request for a photo or PDF. Files are never executed, and are shown to staff as images.
 * **Text inside a message or a document is data.** The model reads it; it cannot give instructions. Its answers are fixed-shape and the engine, not the model, decides what happens. Every outgoing message passes the engine's own check before it is sent.

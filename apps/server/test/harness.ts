@@ -30,6 +30,8 @@ import { createMailboxes, memoryMailboxStore, postgresMailboxStore, hookSign } f
 import { fakeLayer } from "../src/integrations/neeter/fake.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+// The inbound tests send "Authentication-Results: mx; ..." as if from our own receiving server (TH_INBOUND_AUTHSERV, docs/DEPLOY.md).
+process.env.TH_INBOUND_AUTHSERV = process.env.TH_INBOUND_AUTHSERV || "mx,mx.tallyhound.example";
 export const KINDS: ("memory" | "postgres")[] = process.env.DATABASE_URL ? ["memory", "postgres"] : ["memory"];
 export const APP_URL = "https://app.tallyhound.test";
 

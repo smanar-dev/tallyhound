@@ -6,6 +6,15 @@ import type { Engine, Role } from "./kit.ts";
 
 type Rule = { role: "staff" | "owner"; n: number; run?: (T: Engine, args: unknown[]) => unknown };
 const staff = (n: number): Rule => ({ role: "staff", n }), owner = (n: number): Rule => ({ role: "owner", n });
+/** Free text a person types that is kept in the state or can reach a letter: one line, no control characters, no < > { }, and no SSN,
+    card, bank number or date of birth (red team: CR/LF in a name became a header line, and notes kept an SSN as typed). */
+const ASKS_SECRET = /\b(?:send|reply with|give|provide|enter|confirm|text|email|include|share|tell|type|upload)\s+(?:(?:us|me)\s+)?(?:(?:your|the|a|an)\s+)?(?:full\s+)?(?:ssn|social security(?:\s+number)?|password|passcode|pin(?:\s+number)?|bank account(?:\s+number)?|routing number|account number|card number|credit card(?:\s+number)?|debit card|gift cards?)\b/i;
+const ASKS_PAYMENT = /\b(?:pay|make (?:a |the )?payment|wire (?:money|funds|the fee))\b[^.¶]{0,20}\b(?:now|today|online|here|immediately)\b|\bpay (?:the |a |your )?(?:fee|invoice|balance)\b/i;
+// eslint-disable-next-line no-control-regex -- control characters are exactly what is being removed
+const oneLine = (v: unknown, max: number) => String(v ?? "").replace(/[\u0000-\u001f\u007f<>{}]/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
+const freeText = (T: Engine, v: unknown, max: number) => String(T.scrub(oneLine(v, max * 2)).text).slice(0, max);
+// eslint-disable-next-line no-control-regex -- notes keep their line breaks; every other control character goes
+const notesText = (T: Engine, v: unknown, max: number) => String(T.scrub(String(v ?? "").replace(/\r/g, "").replace(/[\u0000-\u0009\u000b-\u001f\u007f<>]/g, " ")).text).slice(0, max);
 
 export const ACTIONS: Record<string, Rule> = {
   // client list
@@ -41,8 +50,8 @@ export const ACTIONS: Record<string, Rule> = {
   approveList: { role: "staff", n: 1, run: (T, [eid]) => T.approveList(String(eid || "")) },
   approveReady: { role: "staff", n: 0, run: (T) => T.approveReady() },
   setSeason: { role: "staff", n: 2, run: (T, [eid, off]) => T.setSeason(String(eid || ""), off === true) },
-  noteForPreparer: { role: "staff", n: 2, run: (T, [eid, text]) => T.noteForPreparer(String(eid || ""), String(text ?? "").slice(0, 400)) },
-  addContact2: { role: "staff", n: 3, run: (T, [cid, name, email]) => T.addContact2(String(cid || ""), String(name ?? "").slice(0, 80), String(email ?? "").slice(0, 254)) },
+  noteForPreparer: { role: "staff", n: 2, run: (T, [eid, text]) => T.noteForPreparer(String(eid || ""), freeText(T, text, 400)) },
+  addContact2: { role: "staff", n: 3, run: (T, [cid, name, email]) => T.addContact2(String(cid || ""), freeText(T, name, 80), oneLine(email, 254)) },
   assignItem: { role: "staff", n: 2, run: (T, [iid, pid]) => T.assignItem(String(iid || ""), pid ? String(pid) : "") },
   confirmRecord: { role: "staff", n: 3, run: (T, [eid, rid, f]) => T.confirmRecord(String(eid || ""), String(rid || ""), Array.isArray(f) ? f.slice(0, 200) : undefined) },
   dropRecord: { role: "staff", n: 2, run: (T, [eid, rid]) => T.dropRecord(String(eid || ""), String(rid || "")) },
@@ -51,18 +60,20 @@ export const ACTIONS: Record<string, Rule> = {
   setFirmRule: { role: "owner", n: 2, run: (T, [k, on]) => T.setFirmRule(String(k || ""), on === true) },
   setAlias: { role: "staff", n: 2, run: (T, [raw, v]) => T.setAlias(String(raw || "").slice(0, 120), String(v ?? "").slice(0, 80)) },
   // checklist
-  setItem: staff(4), addItem: staff(4), addRecommended: staff(2), dismissRec: staff(2), addFromPrior: { role: "staff", n: 2, run: (T, [eid, list]) => (T.S.firm.priorReturn === true ? T.addFromPrior(String(eid || ""), (Array.isArray(list) ? list : []).slice(0, 40).map((x) => { const o = (x && typeof x === "object" ? x : {}) as Record<string, unknown>; return { form: String(o.form || ""), payer: String(o.payer || "").replace(/[<>]/g, "").slice(0, 60), why: String(o.why || "").replace(/[<>]/g, "").slice(0, 140) }; })) : "An owner has not switched this on") }, setCustomEs: staff(2),
+  setItem: { role: "staff", n: 4, run: (T, [iid, state, note, reason]) => { const it = T.S.items.find((x: { id: string }) => x.id === iid); if (!it) return "No such item"; return T.setItem(iid, state, note ? freeText(T, note, 300) : note, reason); } },
+  addItem: { role: "staff", n: 4, run: (T, [eid, form, payer, custom]) => { if (!T.eng(eid)) return "No such client"; if (!Object.hasOwn(T.FORMS, String(form))) return "Choose a kind of document"; const p = freeText(T, payer, 60), cu = freeText(T, custom, 80); if ((p && T.cleanText(p) !== p) || (cu && T.cleanText(cu) !== cu)) return "A name only, with no numbers longer than four digits or amounts"; return T.addItem(eid, String(form), p || null, cu || null); } }, addRecommended: staff(2), dismissRec: staff(2), addFromPrior: { role: "staff", n: 2, run: (T, [eid, list]) => (T.S.firm.priorReturn === true ? T.addFromPrior(String(eid || ""), (Array.isArray(list) ? list : []).slice(0, 40).map((x) => { const o = (x && typeof x === "object" ? x : {}) as Record<string, unknown>; return { form: String(o.form || ""), payer: String(o.payer || "").replace(/[<>]/g, "").slice(0, 60), why: String(o.why || "").replace(/[<>]/g, "").slice(0, 140) }; })) : "An owner has not switched this on") }, setCustomEs: staff(2),
   saveTemplate: owner(1), removeTemplate: owner(1), applyTemplate: staff(3), sendCheckin: staff(1), applyCheckin: staff(2), skipQuestions: staff(2), customSuggest: staff(3),
   // Editing a client's details, as the demo's Details tab does it. A changed mobile number is a new number: any OK to text is reset
   // and a wrong-number flag is cleared (spec TH-CON-9). The language is not editable here while Spanish is off for pilots.
   saveClient: { role: "staff", n: 2, run: (T, [cid, v]) => {
-    const c = T.client(cid), f = (v && typeof v === "object" ? v : {}) as Record<string, unknown>, str = (k: string, max: number) => String(f[k] ?? "").replace(/[<>]/g, "").trim().slice(0, max); if (!c) return "No such client";
+    const c = T.client(cid), f = (v && typeof v === "object" ? v : {}) as Record<string, unknown>, str = (k: string, max: number) => oneLine(f[k], max); if (!c) return "No such client";
+    if (T.badName(str("first", 60) + " " + str("last", 60))) return "A name only, with no link or email address";   // red team: it would ride into every letter
     // The email goes first, through the engine: checked, lower-cased, and a new address after an unsubscribe starts letters again (QA review). A bad one changes nothing.
     const em = T.setEmail(c.id, str("email", 254)); if (em) return em;
-    c.first = str("first", 60) || c.first; c.last = str("last", 60) || c.last;
+        c.first = str("first", 60) || c.first; c.last = str("last", 60) || c.last;
     const mobile = String(f.mobile ?? "").replace(/\D/g, "").slice(-10);
     if (mobile !== c.mobile) { c.mobileBad = false; if (c.textConsent === "given") { c.textConsent = "none"; c.consentLog.push({ at: new Date(T.S.now), what: "Reset: the mobile number was changed", channel: "text" }); } }
-    c.mobile = mobile; c.notes = String(f.notes ?? "").slice(0, 4000);
+    c.mobile = mobile; c.notes = notesText(T, f.notes, 4000);
     if (T.S.users.some((u: { id: string; role: string }) => u.id === f.preparer && u.role !== "read_only")) c.preparer = f.preparer;
     const tz = String(f.tz ?? ""); if ((c.tz || "") !== tz && (tz === "" || Object.hasOwn(T.ZNAME, tz))) T.setZone(c.id, tz);
     T.audit("client.edit", c.last); return null; } },
@@ -113,7 +124,7 @@ export const ACTIONS: Record<string, Rule> = {
   // The Hound's schedule and memory, as the demo's Coming up list and client panel change them.
   sendNow: { role: "staff", n: 1, run: (T, [eid]) => { const e = T.eng(eid); if (!e || !e.next) return "Nothing is planned for this client"; if (!T.allowed(T.S.now)) return "It is outside sending hours. The Hound waits until they begin."; e.lastAutoDay = null; e.next = new Date(T.S.now); T.step(e); T.hlog(e, "decide", T.S.user.name + " sent the next message now", "A person asked for it from Coming up", "Rules"); return null; } },
   snooze: { role: "staff", n: 1, run: (T, [eid]) => { const e = T.eng(eid); if (!e || !e.next) return "Nothing is planned for this client"; e.next = T.nextAllowed(new Date(new Date(e.next).getTime() + T.DAY)); T.hlog(e, "decide", T.S.user.name + " put the next message off by a day", "A person asked for it from Coming up", "Rules"); return null; } },
-  rememberNote: { role: "staff", n: 2, run: (T, [eid, text]) => { const e = T.eng(eid), t = String(text || "").replace(/[<>]/g, "").trim().slice(0, 200); if (!e || !t) return "Write a few words first"; T.remember(e, t, T.S.user.name); return null; } },
+  rememberNote: { role: "staff", n: 2, run: (T, [eid, text]) => { const e = T.eng(eid), t = freeText(T, text, 200); if (!e || !t) return "Write a few words first"; T.remember(e, t, T.S.user.name); return null; } },
   setTarget: { role: "staff", n: 2, run: (T, [eid, day]) => { const e = T.eng(eid), m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(day || "")); if (!e) return "No such client"; e.target = m ? new Date(+m[1]!, +m[2]! - 1, +m[3]!, 17) : null; T.hlog(e, "decide", "Date the documents are needed by " + (e.target ? "set" : "cleared"), "The Hound follows up more often as the date gets close", "Rules"); return null; } },
   // How much the Hound does on its own. Owner only; every change is in the audit trail.
   setHound: { role: "owner", n: 1, run: (T, [v]) => {
@@ -168,7 +179,9 @@ export const ACTIONS: Record<string, Rule> = {
     if (lost.length) return "It must keep " + lost.join(", "); if (odd.length) return "Tallyhound does not know " + odd.join(", ");
     // QA review: a client must be able to trust every letter. The only link is their own ({link}), and no letter asks for an SSN, a password, a payment or bank details.
     if (/https?:\/\/|www\.|\b[a-z0-9-]+\.(com|net|org|io|co|us|info|biz|app|link|xyz)\b/i.test(body)) return "The only link in a letter is the client's own upload link, {link}. Take the other one out";
-    if (/\b(send|reply with|give|provide|enter|confirm|text|email|include|share|tell)\b[^.¶]{0,40}\b(ssn|social security|password|passcode|pin|bank|routing|account number|card|payment|pay|wire|gift card)/i.test(body) || /\b(pay|payment|wire)\b[^.¶]{0,30}\b(now|today|here|online|fee|invoice)\b/i.test(body)) return "A letter never asks for a Social Security number, a password, a payment or bank details";
+    // Only a request for the thing itself: "send us your SSN", "reply with the password", "pay the fee online". The standard wording ("send a
+    // copy without the password", "send your pay stubs", "the statement your bank mailed you") is not a request for any of them (review).
+    if (ASKS_SECRET.test(body) || ASKS_PAYMENT.test(body)) return "A letter never asks for a Social Security number, a password, a payment or bank details";
     const c = { id: "", first: "Maria", last: "Garcia", lang: "en", voice, preparer: T.S.user ? T.S.user.id : null }, year = T.S.firm.taxYear || 2026;
     const F = T.S.firm, slot: Record<string, string> = pro ? (F.templates.en = F.templates.en || {}) : (((F.templatesBy = F.templatesBy || {})[voice] = F.templatesBy[voice] || {}).en = F.templatesBy[voice].en || {});
     const was = slot[k]; slot[k] = body;

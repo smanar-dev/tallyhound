@@ -1,5 +1,5 @@
 // What the mail layer tells us, however it arrives: pushed to POST /hooks/neeter, or fetched by the timer when the layer can only
-// be asked (docs/neeter/RUNBOOK.md, "If Neeter cannot call us"). One function, so both paths act the same and the tests cover both.
+// be asked (the mail layer's runbook in the docs, "if the layer cannot call us"). One function, so both paths act the same and the tests cover both.
 //
 // An event is acted on once, whatever the number of deliveries (the pipeline remembers each id). An event for a mailbox that is
 // not connected any more, or from a sender who is not on the firm's client list, is dropped and nothing of it is kept.
@@ -20,7 +20,9 @@ export async function layerEvent(d: EventDeps, j: LayerEvent): Promise<"done" | 
   if (j.type !== "reply") return "ignored";
   const sent = (Array.isArray(j.attachments) ? j.attachments : []).slice(0, MAX_ATTACHMENTS);
   const files = await Promise.all(sent.filter((a) => typeof a.content_base64 === "string").map((a) => ready({ bytes: Buffer.from(a.content_base64!, "base64"), contentType: str(a.content_type), name: str(a.name).slice(0, 120) }, d.prepare || {})));
-  const r = await d.app.layerReply({ firmId: where.firmId, from: str(j.from), text: kitEmailIn.stripReply(str(j.text)).slice(0, MAX_TEXT), proposed: str(j.proposed_status), attachments: files.filter((x) => !x.refused), attachmentsHeld: Math.max(0, (Number(j.attachment_count) || 0) - files.length), providerId: "ly-" + id });
+  const r = await d.app.layerReply({ firmId: where.firmId, from: str(j.from), text: kitEmailIn.stripReply(str(j.text)).slice(0, MAX_TEXT), proposed: str(j.proposed_status), attachments: files.filter((x) => !x.refused), attachmentsHeld: Math.max(0, (Number(j.attachment_count) || 0) - files.length), providerId: "ly-" + id,
+    // Red team: a From line proves nothing. A reply is filed to a client only when it came on that client's thread or the provider's own checks passed (contract: thread_id, sender_verified).
+    verified: j.sender_verified === true, thread: str(j.thread_id).slice(0, 200) || null });
   say("layer_reply", where.firmId, r && r.client ? "matched" : "unmatched"); if (d.nudge) d.nudge(where.firmId);
   return "done";
 }

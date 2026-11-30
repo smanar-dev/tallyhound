@@ -38,7 +38,7 @@ export interface App {
   staffUpload(firmId: string, userId: string, clientId: string, file: { bytes: Buffer; contentType?: string }): Promise<{ error?: string; docs?: (string | null)[] }>;
   openFile(firmId: string, userId: string, docId: string): Promise<{ bytes: Buffer; contentType: string } | null>;
   /** v2: a reply the mail layer read, a letter that came back, and the nightly comparison of the layer's copy with ours. */
-  layerReply(m: { firmId: string; from: string; text: string; proposed?: string; attachments?: { bytes: Buffer; contentType?: string }[]; attachmentsHeld?: number; providerId?: string }): Promise<any>;
+  layerReply(m: { firmId: string; from: string; text: string; proposed?: string; attachments?: { bytes: Buffer; contentType?: string }[]; attachmentsHeld?: number; providerId?: string; verified?: boolean; thread?: string | null }): Promise<any>;
   layerBounce(m: { firmId: string; to: string; providerId?: string }): Promise<any>;
   reconcile(firmId: string): Promise<{ checked: number; drift: { engId: string; what: string; itemId?: string }[] }>;
 }
@@ -78,5 +78,5 @@ export const kitTwilio = require("../../../packages/adapters/twilio.js") as { tw
 export const kitEmailOut = require("../../../packages/adapters/email-out.js") as { postmark(o: Record<string, unknown>): Sender; bounceEvent(j: unknown): any };
 export interface PrepareOpts { heic?: (b: Buffer) => Promise<Buffer>; image?: (b: Buffer) => Promise<{ bytes?: Buffer; width: number; height: number; mean?: number; sharp?: number }>; scan?: (b: Buffer) => Promise<{ clean: boolean; name?: string }> }
 export const kitPrepare = require("../../../packages/adapters/prepare.js") as { prepare(file: { bytes: Buffer; contentType?: string; name?: string; inline?: boolean }, opt?: PrepareOpts): Promise<any>; sniff(b: Buffer): string };
-export const kitEmailIn = require("../../../packages/adapters/email-inbound.js") as { stripReply(text: string): string; fromPostmark(j: unknown): { to: string; from: string; body: string; providerId: string | null; trusted: boolean; forwarded?: unknown; attachments: any[] } };
+export const kitEmailIn = require("../../../packages/adapters/email-inbound.js") as { stripReply(text: string): string; fromPostmark(j: unknown, opt?: { authserv?: string[] }): { to: string; from: string; body: string; providerId: string | null; trusted: boolean; forwarded?: unknown; attachments: any[] } };
 export const kitPrompts = require("../../../packages/core/prompts.js") as { priorReturn(): string };

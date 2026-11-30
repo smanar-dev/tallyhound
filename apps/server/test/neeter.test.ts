@@ -17,6 +17,7 @@ import { guarded, LayerError, TASK_STATUS, type MailLayer } from "../src/maillay
 import { hookSign, SCOPES } from "../src/mailbox.ts";
 import { layerEvent } from "../src/layerevents.ts";
 import { preflight } from "../src/preflight.ts";
+import { layerOps } from "../src/runtime.ts";
 import { createClosure } from "../src/closure.ts";
 import { fakeLayer } from "../src/integrations/neeter/fake.ts";
 import { neeter, template } from "../src/integrations/neeter/index.ts";
@@ -120,9 +121,9 @@ test("4b. replies fetched (NEETER_REPLIES=poll): the timer's poll acts on each e
   const H = await build("memory", { layer: true, mailFetch: googleStandIn() }), { firmId, ownerId } = await H.newFirm(), owner = await H.signInAs("pat1@firm1.test"); await connect(owner); const as = [...H.layer.assistants.keys()][0]!;
   await H.app.staff(firmId, ownerId, (T: Engine) => { T.S.firm.hound.mode = "autopilot"; T.importRows(T.parseCSV("First,Last,Email\nMaria,Garcia,maria@x.example")); const e = T.S.engs[0]; e.confirmed = true; T.start(e.id); }); await H.worker.pass();
   const handle = (e: any) => layerEvent({ app: H.app, firmOfAssistant: (a) => H.mailboxes!.firmOfAssistant(a) }, e);
-  H.layer.queue({ id: "p1", type: "reply", assistant_id: as, from: "maria@x.example", text: "can I deduct my home office?" }); H.layer.queue({ id: "p2", type: "reply", assistant_id: "someone-else", from: "x@y.example", text: "hi" });
+  H.layer.queue({ id: "p1", type: "reply", assistant_id: as, from: "maria@x.example", text: "can I deduct my home office?", sender_verified: true }); H.layer.queue({ id: "p2", type: "reply", assistant_id: "someone-else", from: "x@y.example", text: "hi" });
   assert.equal(await H.mailboxes!.poll(firmId, handle), 1); assert.equal(await H.mailboxes!.poll(firmId, handle), 0, "the same events were fetched twice");
-  H.layer.queue({ id: "p1", type: "reply", assistant_id: as, from: "maria@x.example", text: "can I deduct my home office?" }); assert.equal(await H.mailboxes!.poll(firmId, handle), 1);
+  H.layer.queue({ id: "p1", type: "reply", assistant_id: as, from: "maria@x.example", text: "can I deduct my home office?", sender_verified: true }); assert.equal(await H.mailboxes!.poll(firmId, handle), 1);
   const T = createEngine(); T.load((await H.store.readState(firmId))!); assert.equal(T.S.msgs.filter((m: any) => m.dir === "in").length, 1, "an event delivered twice was acted on twice"); assert.equal(T.S.tasks.filter((t: any) => t.kind === "question" && t.status === "open").length, 1);
   H.layer.down = true; assert.equal(await H.mailboxes!.poll(firmId, handle), 0, "an outage while polling threw"); await H.close();
 });
@@ -146,7 +147,7 @@ test("4d. a person who leaves the firm has their mailbox disconnected; closing a
 });
 test("4e. the connection check: the layer's settings are checked for sense, then one question with the partner key; the trace names no id", async () => {
   const env = (o: Record<string, string>) => (k: string) => o[k] || "", base = { TH_MAIL_LAYER: "neeter", APP_URL: "https://app.tallyhound.com", NEETER_BASE_URL: "https://api.layer.example", NEETER_PARTNER_KEY: "pk", NEETER_WEBHOOK_SECRET: "s".repeat(40), GOOGLE_CLIENT_ID: "g" };
-  const line = async (o: Record<string, string>, layer?: () => Promise<string>) => (await preflight({ env: env(o), layer })).filter((c) => c.name.startsWith("Mail layer"));
+  const line = async (o: Record<string, string>, layer?: () => Promise<string>) => (await preflight({ env: env(o), layer, layerReal: layerOps.real(env(o)), layerSettings: () => layerOps.settings(env(o)) })).filter((c) => c.name.startsWith("Mail layer"));
   let L = await line(base, async () => "answers; it knows us as Tallyhound"); assert.deepEqual(L.map((c) => c.state), ["ok", "ok"]); assert.match(L[0]!.detail, /replies pushed to https:\/\/app\.tallyhound\.com\/hooks\/neeter; sign-in return addresses to register: https:\/\/app\.tallyhound\.com\/api\/mailbox\/google\/callback/);
   for (const [o, why] of [[{ NEETER_PARTNER_KEY: "" }, /missing NEETER_PARTNER_KEY/], [{ NEETER_BASE_URL: "http://x" }, /https/], [{ NEETER_WEBHOOK_SECRET: "short" }, /32 characters/], [{ GOOGLE_CLIENT_ID: "" }, /no sign-in app/]] as [Record<string, string>, RegExp][]) { L = await line({ ...base, ...o }); assert.equal(L[0]!.state, "failed"); assert.match(L[0]!.detail, why); }
   L = await line({ ...base, NEETER_REPLIES: "poll", NEETER_WEBHOOK_SECRET: "", NEETER_SEND: "due_date" }); assert.equal(L[0]!.state, "ok"); assert.match(L[0]!.detail, /DUE DATE.*fetched by the timer/);

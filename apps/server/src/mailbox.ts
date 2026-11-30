@@ -104,7 +104,7 @@ export function createMailboxes(d: MailboxDeps) {
     async status(firmId: string) { return (await d.store.list(firmId)).filter((r) => r.status === "active").map(view); },
     /** For the admin command: every mailbox of a firm, with the layer's id, never the token. */
     async adminList(firmId: string) { return (await d.store.list(firmId)).map((r) => ({ ...view(r), assistantId: r.assistantId, linked: r.linked === true, revokedAt: r.revokedAt })); },
-    /* If the layer cannot make an assistant from our sign-in (docs/neeter/RUNBOOK.md, "If Neeter cannot provision"), the preparer is set
+    /* If the layer cannot make an assistant from our sign-in (docs/neeter/RUNBOOK.md, "if the layer cannot provision"), the preparer is set
        up at the layer some other way and Tallyhound is told the assistant's id here. Tallyhound then holds no token of theirs, so a
        disconnect removes the assistant but cannot withdraw the permission at Google: the page says where the preparer does that. */
     async linkExisting(firmId: string, userId: string, a: { assistantId: string; provider: Provider; address: string }): Promise<void> {

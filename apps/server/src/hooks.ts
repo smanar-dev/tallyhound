@@ -34,7 +34,8 @@ export function handlers({ app, twilio, prepare, cleanup }: { app: App; twilio: 
       return { from: "upload page" };
     },
     email: async (payload, firmId) => {
-      const m = kitEmailIn.fromPostmark(JSON.parse(payload.toString("utf8"))), attachments = await Promise.all(m.attachments.map((f) => ready(f, opt)));
+      // Only our own receiving server's Authentication-Results header is believed (TH_INBOUND_AUTHSERV; docs/DEPLOY.md). Unset: every email waits for a person.
+      const m = kitEmailIn.fromPostmark(JSON.parse(payload.toString("utf8")), { authserv: String(process.env.TH_INBOUND_AUTHSERV || "").split(",").filter((x) => x.trim()) }), attachments = await Promise.all(m.attachments.map((f) => ready(f, opt)));
       await app.inboundEmail({ ...m, attachments }); await infected(firmId, attachments, "email");
       return { from: m.from };
     }

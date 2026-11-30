@@ -3,7 +3,22 @@
 // handed to a person: it shows under Unknown senders with the reason, and is kept for 30 days like any unmatched message.
 // A provider that delivers the same event twice gets the same answer and nothing is processed twice.
 import { randomBytes } from "node:crypto";
-import type { App, Engine, KitStore } from "./kit.ts";
+import { createEngine, type App, type Engine, type KitStore } from "./kit.ts";
+
+// Audit: an inbound message is scrubbed before it is stored, and the queued copy is stored too. Text fields of an email or text event lose
+// any SSN, card number, account number or date of birth before the event is sealed, so even an event that fails and waits 30 days holds none.
+// File contents (base64) are left alone: they are documents, sealed with the firm's key and handled by the document rules.
+const scrubber = createEngine(), FILE_KEYS = /^(content|content_base64|b64|bytes|data|media|attachments?_?content)$|url|sid$|^id$|messageid|message-id|signature|token|^to$|^from$|address/i;   // files, links, ids and addresses are not message text
+function scrubJson(v: unknown, key = ""): unknown {
+  if (typeof v === "string") return FILE_KEYS.test(key) || v.length > 2_000_000 ? v : scrubber.scrub(v).text;
+  if (Array.isArray(v)) return v.map((x) => scrubJson(x, key));
+  if (v && typeof v === "object") { const o: Record<string, unknown> = {}; for (const [k, x] of Object.entries(v)) o[k] = scrubJson(x, k); return o; }
+  return v;
+}
+export function scrubEvent(kind: Kind, payload: Buffer): Buffer {
+  if (kind === "upload") return payload;   // an upload is files and a client id, nothing typed
+  try { return Buffer.from(JSON.stringify(scrubJson(JSON.parse(payload.toString("utf8"))))); } catch { return payload; }
+}
 
 export type Kind = "sms" | "email" | "upload";
 export interface Job { id: string; provider: string; providerId: string; firmId: string; kind: Kind; fileKey: string | null; attempts: number }
@@ -66,7 +81,7 @@ export function createInbox({ queue, store, app, handlers, clock, log }: { queue
   // Called by a webhook. The sealed event is stored first and the row second, so there is never a row with nothing behind it:
   // if we die in between, the provider gets no answer and delivers again. A repeat costs one stored copy, deleted at once.
   async function accept(provider: string, providerId: string | null, firmId: string, kind: Kind, payload: Buffer): Promise<"queued" | "duplicate"> {
-    const key = await store.putFile(firmId, payload, "application/x-tallyhound-event"); let id: string | null;
+    const key = await store.putFile(firmId, scrubEvent(kind, payload), "application/x-tallyhound-event"); let id: string | null;
     try { id = await queue.add({ provider, providerId: providerId || "none-" + randomBytes(12).toString("hex"), firmId, kind, fileKey: key }, clock()); }
     catch (err) { await store.deleteFile(firmId, key).catch(() => {}); throw err; }
     if (!id) { await store.deleteFile(firmId, key).catch(() => say("queue_delete_failed", firmId)); return "duplicate"; }

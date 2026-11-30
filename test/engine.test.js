@@ -856,3 +856,8 @@ test("review: 'not on your list' is said only when it is not on the list, and a 
   const other = T.inboundDoc(c.id, { form: "OTHER", year: 2026, payer: "", is_tax_document: false }, "upload"); const r = T.uploadResult(other, "en", p.id);
   assert.match(r.text, /We still need: 1099-INT from First Farmers Bank\.$/); assert.ok(!/W-2/.test(r.text));
 });
+test("red team: a name with a link or an email address is refused everywhere it can come in", () => {
+  const { T, c } = letters(); assert.equal(T.badName("Maria Garcia"), false); assert.equal(T.badName("Garcia Click http://evil.example"), true); assert.equal(T.badName("O'Neil-Smith Jr."), false);
+  assert.match(T.addContact2(c.id, "Luis evil.example", "luis@x.example"), /A name only/);
+  const b = T.importBegin("n.csv", "First,Last,Email\nBob,www.evil.example,bob@x.example"); assert.equal(T.importMap(b.id).rows[0].status, "rejected");
+});

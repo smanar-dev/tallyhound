@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { createEngine, kitRegistration, wallTime, type App, type Engine, type KitStore } from "./kit.ts";
+import { createEngine, kitPrepare, kitRegistration, wallTime, type App, type Engine, type KitStore } from "./kit.ts";
 import type { AuthStore } from "./authstore.ts";
 import type { Inbox } from "./queue.ts";
 import * as pages from "./clientpages.ts";
@@ -95,7 +95,7 @@ export async function registerPublic(f: FastifyInstance, d: PublicDeps): Promise
   /** What the sniff test found for the files of one upload, as sentences. Only for a short while, and only by the id the uploader was given. */
   const resultsOf = (x: Found, ups: string[]) => {
     const now = +new Date(x.T.S.now), docs = x.e ? x.T.S.docs.filter((q: any) => q.engId === x.e.id && q.batch && ups.includes(String(q.batch).replace(/^up-/, "")) && now - +new Date(q.at) < RESULT_MINUTES * 60000) : [];
-    const lines = docs.map((q: any) => x.T.uploadResult(q, lang(x))).filter(Boolean) as { ok: boolean; text: string }[];
+    const lines = docs.map((q: any) => x.T.uploadResult(q, lang(x), x.contact ? x.contact.id : null)).filter(Boolean) as { ok: boolean; text: string }[];
     return { lines, pending: docs.length === 0 || lines.length < docs.length, received: docs.filter((q: any) => q.state === "accepted" && q.itemId).map((q: any) => String(q.itemId)) };
   };
   const upsOf = (v: unknown) => String(v || "").split(".").filter((s) => /^[0-9a-f]{24}$/.test(s)).slice(0, MAX_FILES);
@@ -147,7 +147,10 @@ export async function registerPublic(f: FastifyInstance, d: PublicDeps): Promise
     if (tooBig) return script ? no(413, "Too large. The limit is 25 MB.") : html(reply, view({ error: "Too large. The limit is 25 MB a file, and " + MAX_FILES + " files at a time." }), 413);
     if (!files.length) return script ? no(400, "Choose a photo or a PDF first.") : html(reply, view({ error: "Choose a photo or a PDF first." }), 400);
     // QA review: a kind of file Tallyhound cannot open is answered here and now, in words, not with "checking" that never ends. The same rule as the reader's.
-    const cannot = files.filter((f) => !/^image\/(jpeg|jpg|png|webp|heic|heif|tiff?)$/.test(String(f.type || "").toLowerCase()) && String(f.type || "").toLowerCase() !== "application/pdf");
+    // Identified by the bytes, as the worker does: a phone or desktop browser often declares a HEIC photo or a PDF as application/octet-stream.
+    const OKTYPE = /^(image\/(jpeg|jpg|png|webp|heic|heif|tiff?)|application\/pdf)$/;
+    for (const f of files) { const seen = kitPrepare.sniff(Buffer.from(f.b64.slice(0, 64), "base64")); if (OKTYPE.test(seen)) f.type = seen; }
+    const cannot = files.filter((f) => !OKTYPE.test(String(f.type || "").toLowerCase()));
     if (V2 && cannot.length) { const why = (cannot.length === files.length ? "We can't open that kind of file" : "We can't open " + (cannot.length === 1 ? "one of those files" : "some of those files")) + ". A photo (JPG, PNG or HEIC) or a PDF works. Nothing was sent: please choose again."; return script ? no(415, why) : html(reply, view({ error: why }), 415); }
     if (V2 && overHour(x, t, files.length)) return script ? no(429, "That is a lot of files in one hour. Please try again later, or call " + x.firm.name + ".") : html(reply, view({ error: "That is a lot of files in one hour. Please try again later, or call " + x.firm.name + "." }), 429);
     // Stored sealed and answered at once; the worker reads it. A failure here tells the client to try again, and nothing is half kept.

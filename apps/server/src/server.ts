@@ -69,7 +69,10 @@ declare module "fastify" { interface FastifyRequest { who?: { user: User; sessio
 
 export async function buildServer(d: ServerDeps): Promise<FastifyInstance> {
   const say = d.log || (() => {}), origin = new URL(d.appUrl).origin;
-  const f = Fastify({ logger: false, bodyLimit: 6 * 1024 * 1024, trustProxy: true });
+  // Red team: trusting every X-Forwarded-For hop let anyone choose their own address and walk round the per-address brakes. Only the
+  // proxies in front of us are believed: TH_TRUST_PROXY hops (default 1, one load balancer; 0 when nothing sits in front).
+  const hops = Math.max(0, Math.min(5, Math.floor(Number(process.env.TH_TRUST_PROXY ?? 1)) || 0));
+  const f = Fastify({ logger: false, bodyLimit: 6 * 1024 * 1024, trustProxy: (_addr: string, hop: number) => hop < hops });
   await f.register(cookie);
 
   f.addHook("onRequest", async (req, reply) => {
@@ -138,6 +141,19 @@ export async function buildServer(d: ServerDeps): Promise<FastifyInstance> {
   f.post("/api/me/notes", { preHandler: full }, async (req) => { const u = req.who!.user, b = body(req), next = { morningOff: typeof b.morning === "boolean" ? !b.morning : u.morningOff, urgentOff: typeof b.urgent === "boolean" ? !b.urgent : u.urgentOff }; await d.auth.setNotes(u.id, next); await d.auth.audit(u.firmId, u.id, "me.notes", (next.morningOff ? "no" : "") + "morning " + (next.urgentOff ? "no" : "") + "urgent"); return { notes: { morning: !next.morningOff, urgent: !next.urgentOff } }; });
   // The firm's whole workspace, as the engine saves it. File bytes are never in it, only their keys.
   const looked = new Map<string, number>();
+  /** Every key that opens a client's own pages: the client key, the season's upload link (and its old and contact keys). With strip, they
+      and the other server-only fields (unsubscribe keys, the mail layer's ids, event ids) are also taken out of the state being sent. */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the saved state as parsed JSON
+  function privateKeys(st: Record<string, any>, strip: boolean): string[] {
+    const keys: string[] = [];
+    for (const c of st.clients || []) { if (c.key) keys.push(c.key); if (c.ekey) keys.push(c.ekey); for (const p of c.contacts || []) if (p.ekey) keys.push(p.ekey); if (strip) { delete c.key; delete c.keyAt; delete c.code; delete c.ekey; for (const p of c.contacts || []) delete p.ekey; } }
+    // v2: the season's upload link is the client's, and the mail layer's own ids are nobody's business in a browser (TH-WLB-1, TH-UPL-1).
+    for (const e of st.engs || []) { if (e.link) { if (e.link.key) keys.push(e.link.key); for (const k of e.link.old || []) keys.push(k); for (const k of Object.values(e.link.contacts || {})) keys.push(String(k)); if (strip) e.link = { at: e.link.at, revokedAt: e.link.revokedAt || null }; } if (strip) { if (e.mirror) e.mirror = { late: !!(e.mirror.err && e.mirror.err.told) }; delete e.thread; } }
+    // Red team: a letter's id at the mail layer, and the layer's event ids, never reach a browser either.
+    if (strip) { for (const m of st.msgs || []) delete m.providerId; if (st.firm) delete st.firm.seenIn; }
+    return keys.filter((k) => typeof k === "string" && k.length >= 8);
+  }
+  const hideKeys = (out: string, keys: string[]) => { for (const k of keys) out = out.split(k).join("(private link)"); return out; };
   f.get("/api/state", { preHandler: full }, async (req, reply) => {
     const u = req.who!.user, json = await d.readState(u.firmId); if (!json) return reply.code(404).send({ error: "no_firm", message: "This firm's workspace could not be found." });
     const s = JSON.parse(json); s.userId = u.id;
@@ -145,12 +161,9 @@ export async function buildServer(d: ServerDeps): Promise<FastifyInstance> {
     if (u.supportUntil) { const t = Date.now(), last = looked.get(u.id) || 0; if (t - last > 15 * 60000) { looked.set(u.id, t); await d.app.withFirm(u.firmId, (T: Engine) => { T.audit("support.view", u.name + " looked at the firm's pages", u.name); }); await d.auth.audit(u.firmId, u.id, "support.view"); } }
     // A client's link key opens that client's own pages. No screen needs it, so it never leaves the server.
     // The same goes for the copy of the link inside a sent message: staff see that a link was sent, not the link.
-    const keys: string[] = []; for (const c of s.state.clients || []) { if (c.key) keys.push(c.key); delete c.key; delete c.keyAt; delete c.code; delete c.ekey; for (const p of c.contacts || []) delete p.ekey; }
-    // v2: the season's upload link is the client's, and the mail layer's own ids are nobody's business in a browser (TH-WLB-1, TH-UPL-1).
-    for (const e of s.state.engs || []) { if (e.link) { if (e.link.key) keys.push(e.link.key); for (const k of e.link.old || []) keys.push(k); for (const k of Object.values(e.link.contacts || {})) keys.push(String(k)); e.link = { at: e.link.at, revokedAt: e.link.revokedAt || null }; } if (e.mirror) e.mirror = { late: !!(e.mirror.err && e.mirror.err.told) }; delete e.thread; }
+    const keys = privateKeys(s.state, true);
     if (u.role !== "owner") s.state.audit = [];   // the audit trail is the owner's to read (spec section 3)
-    let out = JSON.stringify(s); for (const k of keys) out = out.split(k).join("(private link)");
-    return reply.type("application/json").send(out);
+    return reply.type("application/json").send(hideKeys(JSON.stringify(s), keys));
   });
   // One staff action: { fn, args }, or several in one turn: { calls: [{ fn, args }] }. The role is checked here, for every call, before any runs.
   // The rules are the engine's. Several calls load and save the firm once, so "assign a checklist to 500 clients" is one request.
@@ -203,13 +216,15 @@ export async function buildServer(d: ServerDeps): Promise<FastifyInstance> {
   f.get("/api/clients/:id/plan", { preHandler: full }, async (req, reply) => {
     const u = req.who!.user, eid = (req.params as { id: string }).id, json = await d.readState(u.firmId), T0 = createEngine(); if (!json) return reply.code(404).send({ error: "no_firm", message: "This firm's workspace could not be found." }); T0.load(json);
     if (!T0.eng(eid)) return reply.code(404).send({ error: "no_client", message: "That client is not on your list." });
-    return planFor(T0, eid, createEngine);
+    // Red team: the plan's letter previews carry the same links as the letters, so the same keys are hidden here as in /api/state.
+    return reply.type("application/json").send(hideKeys(JSON.stringify(planFor(T0, eid, createEngine)), privateKeys(JSON.parse(json).state, false)));
   });
   // docs/FETCH.md: a spreadsheet client list becomes CSV text, then goes through importBegin like a CSV. Nothing of the file is kept.
   f.post("/api/imports/xlsx", { preHandler: full, bodyLimit: XLSX_MAX_BYTES }, async (req, reply) => {
     const u = req.who!.user; if (u.role === "read_only") return reply.code(403).send({ error: "role", message: NO.read_only });
     if (!Buffer.isBuffer(req.body) || !req.body.length) return reply.code(400).send({ error: "bad_request", message: "Choose the spreadsheet first." });
-    const r = xlsxToCsv(new Uint8Array(req.body)); return r.error ? reply.code(400).send({ error: "xlsx", message: r.error + "." }) : reply.header("cache-control", "no-store").send({ csv: r.csv });
+    let r: { csv?: string; error?: string }; try { r = xlsxToCsv(new Uint8Array(req.body)); } catch { r = { error: "That is not a spreadsheet Tallyhound can open. Save it as CSV and try again" }; }   // never a 500 for a bad file
+    return r.error ? reply.code(400).send({ error: "xlsx", message: r.error + "." }) : reply.header("cache-control", "no-store").send({ csv: r.csv });
   });
   // docs/FETCH.md: reading last year's file on the server, when the firm chooses that or the browser could not. The file is held in
   // memory for this request only; only the findings (numbers stripped) are kept, on the client the file belongs to.

@@ -11,7 +11,7 @@
 //   npm run admin -- status                    one line per firm: last tick, sent and failed today, model calls and errors today
 //   npm run admin -- usage [--month 2027-02]   what each firm used that month and what it cost us
 //   npm run admin -- firms
-//   The mail layer (docs/neeter/RUNBOOK.md):
+//   The mail layer (its runbook is in the docs):
 //   npm run admin -- mailboxes --firm f_...                     each connected mailbox, with the layer's id for it
 //   npm run admin -- link-mailbox --firm f_... --user u_... --assistant <id> --provider google --address pat@firm.com
 //                                                               when the layer cannot make an assistant from our sign-in
@@ -19,14 +19,14 @@
 //   npm run admin -- layer-reconcile --firm f_...               compares the layer's copy with Tallyhound now and repairs it
 //   npm run admin -- layer-poll --firm f_...                    fetches replies now (when the layer cannot call us)
 //   npm run admin -- layer-rotate-key --firm f_...              replaces the firm's layer key now
-//   npm run admin -- layer-ping                                 sends a signed test event to our own /hooks/neeter
+//   npm run admin -- layer-ping                                 sends a signed test event to our own mail-layer webhook
 //   npm run admin -- pilot-report [--firm f_...]                the pilot's six measures, for one firm or every firm
 //   npm run admin -- set-mail --firm f_... --mode own|mailbox --by Jordan   who sends this firm's letters: its Tallyhound address, or its preparers' mailboxes
 import { localChecks, preflight } from "./preflight.ts";
 import { hookSign } from "./mailbox.ts";
 import { costOf } from "./ops.ts";
 import { createEngine } from "./kit.ts";
-import { migrate, runtime } from "./runtime.ts";
+import { layerOps, migrate, runtime } from "./runtime.ts";
 
 const [cmd, ...rest] = process.argv.slice(2), o: Record<string, string> = {};
 for (let i = 0; i < rest.length; i++) if (rest[i]!.startsWith("--")) { const k = rest[i]!.slice(2), v = rest[i + 1]; if (v === undefined || v.startsWith("--")) o[k] = "true"; else { o[k] = v; i++; } }
@@ -43,7 +43,7 @@ try {
   else if (cmd === "firm-check") { await R.firms.setVerified(need("firm"), o.suspend !== "true", need("by")); console.log(o.suspend === "true" ? "Suspended." : "Checked: the firm can send."); }
   else if (cmd === "check-services") {
     const env = (k: string) => (process.env[k] || "").trim(), L = localChecks(R, env), stamp = new Date().toISOString().slice(11, 19);
-    const checks = await preflight({ env, ...L, layer: R.mailboxes && R.mailboxes.whoAmI ? async () => "answers; it knows us as " + (await R.mailboxes!.whoAmI!()) : undefined, sendEmail: R.emailOn ? async (to) => { const id = await R.email.send({ from: env("TH_SIGNIN_FROM"), fromName: "Tallyhound", to, subject: "Tallyhound test email " + stamp, body: "This is a test from Tallyhound's check-services command. If you can read it, email out works." }); return "accepted by Postmark, id " + id + ". Check the inbox"; } : undefined,
+    const checks = await preflight({ env, ...L, layerReal: layerOps.real(env), layerSettings: () => layerOps.settings(env), layer: R.mailboxes && R.mailboxes.whoAmI ? async () => "answers; it knows us as " + (await R.mailboxes!.whoAmI!()) : undefined, sendEmail: R.emailOn ? async (to) => { const id = await R.email.send({ from: env("TH_SIGNIN_FROM"), fromName: "Tallyhound", to, subject: "Tallyhound test email " + stamp, body: "This is a test from Tallyhound's check-services command. If you can read it, email out works." }); return "accepted by Postmark, id " + id + ". Check the inbox"; } : undefined,
       sendText: R.twilioOn && o.from ? async (to) => { const id = await R.sms.send({ from: o.from!, to, body: "Tallyhound test " + stamp + ". If you can read this, texting works." }); return "accepted by Twilio, id " + id + ". Check the phone"; } : undefined }, { email: o.email, text: o.text });
     const w = Math.max(...checks.map((c) => c.name.length)); for (const c of checks) console.log(c.name.padEnd(w + 2) + (c.state === "ok" ? "ok       " : c.state === "failed" ? "FAILED   " : "not set  ") + c.detail);
     const bad = checks.filter((c) => c.state === "failed").length; console.log("\n" + (bad ? bad + " failed. Fix those before a client is involved." : "Nothing failed. \"not set\" lines are services you have not connected, which is fine for a first local run.")); if (bad) process.exitCode = 1;
@@ -67,9 +67,9 @@ try {
   else if (cmd === "link-mailbox") { if (!R.mailboxes) throw new Error("TH_MAIL_LAYER is not set"); const p = need("provider"); if (p !== "google" && p !== "microsoft") throw new Error("--provider google or microsoft"); await R.mailboxes.linkExisting(need("firm"), need("user"), { assistantId: need("assistant"), provider: p, address: need("address") }); console.log("Linked. Letters to this preparer's clients now go from " + o.address + ". Tallyhound holds no token for it: to withdraw the permission the preparer uses their own Google or Microsoft account."); }
   else if (cmd === "disconnect-mailbox") { if (!R.mailboxes) throw new Error("TH_MAIL_LAYER is not set"); console.log((await R.mailboxes.disconnect(need("firm"), need("user"))) ? "Disconnected. No letter goes from that mailbox and its assistant is removed." : "That person had no connected mailbox."); }
   else if (cmd === "layer-reconcile") { const r = await R.app.reconcile(need("firm")); console.log(r.checked + " checked, " + r.drift.length + " put back" + (r.drift.length ? ": " + r.drift.map((x) => x.what + (x.itemId ? " " + x.itemId : "") + " of " + x.engId).join(", ") : "")); }
-  else if (cmd === "layer-poll") { if (!R.layerPoll) throw new Error("Replies are pushed to /hooks/neeter (NEETER_REPLIES is not poll)"); console.log((await R.layerPoll(need("firm"))) + " events fetched and acted on."); }
+  else if (cmd === "layer-poll") { if (!R.layerPoll) throw new Error("Replies are pushed to " + layerOps.hookPath + " (the mail layer is not set to be polled)"); console.log((await R.layerPoll(need("firm"))) + " events fetched and acted on."); }
   else if (cmd === "layer-rotate-key") { if (!R.mailboxes) throw new Error("TH_MAIL_LAYER is not set"); const L = R.mailboxes; await L.maintain(need("firm")); console.log("Done. (A key is only replaced when it is 90 days old; to force one, delete the firm's row in mail_layer_key and the next call makes a new key.)"); }
-  else if (cmd === "layer-ping") { const secret = (process.env.NEETER_WEBHOOK_SECRET || "").trim(); if (!secret) throw new Error("NEETER_WEBHOOK_SECRET is not set"); const raw = Buffer.from(JSON.stringify({ id: "ping-" + Date.now(), type: "ping" })), r = await fetch(R.appUrl.replace(/\/$/, "") + "/hooks/neeter", { method: "POST", headers: { "content-type": "application/json", "x-layer-signature": hookSign(secret, raw, new Date()) }, body: raw }); console.log(r.status === 200 ? "ok: " + R.appUrl + "/hooks/neeter took a signed test event" : "FAILED: HTTP " + r.status + " from " + R.appUrl + "/hooks/neeter"); if (r.status !== 200) process.exitCode = 1; }
+  else if (cmd === "layer-ping") { const secret = layerOps.pingSecret(); if (!secret) throw new Error("the mail layer's webhook secret is not set"); const raw = Buffer.from(JSON.stringify({ id: "ping-" + Date.now(), type: "ping" })), r = await fetch(R.appUrl.replace(/\/$/, "") + layerOps.hookPath, { method: "POST", headers: { "content-type": "application/json", "x-layer-signature": hookSign(secret, raw, new Date()) }, body: raw }); console.log(r.status === 200 ? "ok: " + R.appUrl + layerOps.hookPath + " took a signed test event" : "FAILED: HTTP " + r.status + " from " + R.appUrl + layerOps.hookPath); if (r.status !== 200) process.exitCode = 1; }
   else if (cmd === "pilot-report") {
     // The v2 spec's six measures, from each firm's own record (engine pilotMeasures). For the weekly numbers during the pilot.
     for (const id of o.firm ? [o.firm] : await R.auth.activeFirmIds()) { const json = await R.store.readState(id); if (!json) continue; const T = createEngine(); T.load(json); if (!T.S.firm.letters) continue; const M = T.pilotMeasures();
