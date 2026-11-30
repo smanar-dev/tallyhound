@@ -63,6 +63,7 @@
       "enum": [
        "reply",
        "bounce",
+       "opt_out",
        "ping"
       ]
      },
@@ -89,7 +90,7 @@
      },
      "to": {
       "type": "string",
-      "description": "bounce: the address that did not accept the letter."
+      "description": "bounce: the address that did not accept the letter. opt_out: the address that asked the layer to stop writing to it."
      },
      "text": {
       "type": "string",
@@ -1395,5 +1396,37 @@
     }
    }
   }
+ },
+ "x-a2a": {
+  "summary": "The same contract over A2A (Agent2Agent). Neeter's answer of November 2026 was that it offers no REST interface and that a Tallyhound-specific agent, built by Neeter, is reached with A2A. This section says exactly what that agent must accept and return. docs/neeter/AGENT.md is the same thing in words.",
+  "transport": "JSON-RPC 2.0 over HTTPS POST to the agent's URL (the server URL above). Method: message/send, with configuration.blocking true. The Authorization header carries the same bearer keys as the REST contract.",
+  "request": "One message with role user and exactly one data part. The part's data is an object: `op` is the operationId of the operation in `paths` (the skill), the ids that sit in the REST path travel as `assistant_id`, `project_id` and `task_id`, query values as `cursor` and `include` (a list), and every other field is the operation's request body, unchanged. No text part is sent.",
+  "idempotency": "`messageId` is the Idempotency-Key. A second message with a messageId already seen must change nothing and must return what the first returned. Tallyhound repeats a message with the same messageId after a time-out or an unfinished task.",
+  "response": "A message, or a task in state completed, carrying one data part whose data is the operation's response body, unchanged. Tallyhound reads only that data part. Any text is ignored, and no decision is taken from it. A task in state failed, rejected, canceled, input-required or auth-required means refused (the agent must never ask a question back). Any other state means not finished: Tallyhound asks again later with the same messageId. Not found is JSON-RPC error -32001, or data `{ \"error\": \"not_found\" }`.",
+  "events": "Replies, bounces, opt-outs and pings are delivered to POST /hooks/neeter exactly as under `webhooks`: either the Event object itself, or an A2A push notification (a task, a message, a statusUpdate or an artifactUpdate) whose data parts are each one Event. The same signature header and five-minute window apply either way. If the agent cannot call us, `listEvents` is asked on the timer.",
+  "skills": [
+   "createProject",
+   "createTask",
+   "forgetProject",
+   "getProject",
+   "listEvents",
+   "makeFirmKey",
+   "provision",
+   "remove",
+   "revokeFirmKey",
+   "sendLetter",
+   "setDueDate",
+   "updateProject",
+   "updateTask",
+   "whoAmI"
+  ],
+  "never": [
+   "Write or change the wording of a letter: subject and body are sent exactly as given",
+   "Send anything to a client that Tallyhound did not ask for with sendLetter",
+   "Answer a client's reply",
+   "Add a signature, a notice or a footer",
+   "Contact the CPA: Tallyhound sends its own summary",
+   "Keep or ask for anything from a document: only names cross (a client's name and email, a form's name, who issues it)"
+  ]
  }
 }

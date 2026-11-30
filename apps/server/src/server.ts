@@ -8,7 +8,7 @@ import { kitAuth, kitRegistration } from "./kit.ts";
 import { BillingError, type Billing } from "./billing.ts";
 import { SLUG, StorageError, type Storage } from "./storage.ts";
 import { hookSigned, MailboxError, type Mailboxes, type Provider } from "./mailbox.ts";
-import { layerEvent } from "./layerevents.ts";
+import { eventsOf, layerEvent } from "./layerevents.ts";
 import type { LayerEvent } from "./maillayer.ts";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import cookie from "@fastify/cookie";
@@ -343,9 +343,10 @@ export async function buildServer(d: ServerDeps): Promise<FastifyInstance> {
     s.addContentTypeParser("application/json", { parseAs: "buffer", bodyLimit: 30 * 1024 * 1024 }, (_req, b, done) => done(null, b));
     s.post("/hooks/neeter", async (req, reply) => {
       const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0); if (!hookSigned(d.layerHook!.secret, String(req.headers["x-layer-signature"] || ""), raw, new Date())) return reply.code(401).send({ error: "signature" });
-      let j: LayerEvent; try { j = JSON.parse(raw.toString("utf8")) as LayerEvent; } catch { return reply.code(400).send({ error: "bad_request" }); }
-      const r = await layerEvent({ app: d.app, firmOfAssistant: (a) => d.mailboxes!.firmOfAssistant(a), prepare: d.prepare, nudge: d.nudge, log: say }, j);
-      return r === "ignored" ? reply.code(202).send({ ok: true }) : { ok: true, ...(r === "ping" ? { ping: true } : {}) };
+      let list: LayerEvent[]; try { list = eventsOf(JSON.parse(raw.toString("utf8"))); } catch { return reply.code(400).send({ error: "bad_request" }); }
+      // One event as before, or several inside an A2A delivery. Each is acted on once, whatever is delivered again.
+      let acted = false, ping = false; for (const j of list) { const r = await layerEvent({ app: d.app, firmOfAssistant: (a) => d.mailboxes!.firmOfAssistant(a), prepare: d.prepare, nudge: d.nudge, log: say }, j); if (r !== "ignored") acted = true; if (r === "ping") ping = true; }
+      return !acted ? reply.code(202).send({ ok: true }) : { ok: true, ...(ping ? { ping: true } : {}) };
     });
   });
 

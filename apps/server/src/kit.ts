@@ -40,6 +40,7 @@ export interface App {
   /** v2: a reply the mail layer read, a letter that came back, and the nightly comparison of the layer's copy with ours. */
   layerReply(m: { firmId: string; from: string; text: string; proposed?: string; attachments?: { bytes: Buffer; contentType?: string }[]; attachmentsHeld?: number; providerId?: string; verified?: boolean; thread?: string | null }): Promise<any>;
   layerBounce(m: { firmId: string; to: string; providerId?: string }): Promise<any>;
+  layerOptOut(m: { firmId: string; address: string; providerId?: string }): Promise<any>;
   reconcile(firmId: string): Promise<{ checked: number; drift: { engId: string; what: string; itemId?: string }[] }>;
 }
 

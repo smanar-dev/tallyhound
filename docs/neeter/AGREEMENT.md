@@ -2,7 +2,13 @@
 
 For counsel and for whoever signs. Not legal advice; points to settle, from the v2 spec's section 9 and what the build assumes.
 
+**Read `ANSWERS.md` first.** Neeter's answers of November 30 leave most of this list open, and add three things a firm and its insurer must be told before any mailbox is connected: Neeter asks for read access to the whole inbox (and send access when drafting is on), it has no SOC 2 plan, and it keeps no encryption key per customer. Price is undefined and the free pilot is unconfirmed.
+
 ## Must be in writing before any real client is contacted
+
+- [ ] **Mailbox permissions, stated exactly.** Which Google and Microsoft permissions Neeter holds for each CPA, and either a limit to threads Tallyhound started or the Reply-To design in `REPLY.md`, under which Neeter only sends and never reads. Each firm agrees to the actual permission in writing.
+- [ ] **Security evidence in place of SOC 2:** a completed questionnaire, whether an outside penetration test has been done, and how one customer's data is kept from another's.
+- [ ] **Tokens:** Tallyhound keeps each CPA's refresh token and hands Neeter short-lived access tokens, or Neeter runs a Tallyhound-branded sign-in app. Never our app's secret.
 
 - [ ] **White label.** No Neeter name, logo, domain, link, header or sender address on anything a CPA or client can reach. Letters sent exactly as written, with nothing added. The CPA never needs a Neeter account or screen.
 - [ ] **Data processing terms** between Tallyhound and Neeter, flowing down to each firm. Neeter acts only on Tallyhound's instructions.

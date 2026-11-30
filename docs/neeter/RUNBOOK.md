@@ -4,7 +4,9 @@ From "Neeter has answered" to "a pilot firm's letters leave from the CPA's mailb
 
 **Where things are.** `BRIEF.md` is what we send Neeter. `contract.json` is the interface our adapter is written to. The adapter is `apps/server/src/integrations/neeter/index.ts`. The stand-in is `fake.ts` in the same folder. `apps/server/test/neeter.test.ts` holds the adapter to the contract and runs the conformance suite.
 
-## 0. Until Neeter answers: run without it
+**Where we are (November 30).** Neeter has answered (`ANSWERS.md`): no REST interface, an agent over A2A that is not built yet, no date. The pilot runs as section 0 describes. `REPLY.md` is the reply to send and `AGENT.md` the specification that goes with it. Sections 1 to 3 below apply once Neeter has a sandbox agent.
+
+## 0. The pilot: run without it
 
 Leave `TH_MAIL_LAYER` unset. Every firm is email-first and its letters go from its Tallyhound address through Postmark; replies come back there. Nothing below is needed for that.
 
@@ -16,6 +18,7 @@ Send `BRIEF.md`, with `contract.json` attached. Ask for written answers to the f
 
 | Neeter says | Set | What changes |
 |---|---|---|
+| It is an agent reached with A2A, not REST (its answer of November 30) | `NEETER_TRANSPORT=a2a`, and `NEETER_BASE_URL` is the agent's URL | Every operation travels as one A2A message with one data part (`contract.json`, `x-a2a`; `AGENT.md`). Nothing else changes |
 | Yes to all four | `NEETER_SEND=letters`, `NEETER_REPLIES=webhook` (the defaults) | The design as written |
 | Cannot send our wording on demand | `NEETER_SEND=due_date` | We do not send the letter; we set the project's due date to tomorrow and Neeter's own follow-up goes in its own words. **Pilot stopgap only:** the wording is not ours, not in the firm's voice, and not checked by our output check |
 | Cannot call us | `NEETER_REPLIES=poll` | The timer asks for each assistant's events every pass. No webhook secret is needed |

@@ -8,7 +8,7 @@ export class LayerError extends Error { code: string; constructor(code: "unreach
 export type TaskStatus = "Open" | "Completed" | "Done" | "On hold" | "Canceled";
 export const TASK_STATUS: TaskStatus[] = ["Open", "Completed", "Done", "On hold", "Canceled"];
 /** One thing the layer tells us: a reply it read, a letter that came back, or a test. The same shape pushed or fetched (docs/neeter/contract.json). */
-export interface LayerEvent { id?: string; type?: "reply" | "bounce" | "ping" | string; assistant_id?: string; from?: string; thread_id?: string; sender_verified?: boolean; to?: string; text?: string; proposed_status?: string; attachment_count?: number; attachments?: { name?: string; content_type?: string; content_base64?: string }[]; at?: string }
+export interface LayerEvent { id?: string; type?: "reply" | "bounce" | "opt_out" | "ping" | string; assistant_id?: string; from?: string; thread_id?: string; sender_verified?: boolean; to?: string; text?: string; proposed_status?: string; attachment_count?: number; attachments?: { name?: string; content_type?: string; content_base64?: string }[]; at?: string }
 export interface LayerProject { name: string; closed: boolean; tasks: { id: string; title: string; status: TaskStatus }[]; history: { taskId: string; at: string; from: string | null; to: string; by: string }[] }
 
 /** What the layer does, addressed by assistant (one per connected mailbox). Every write carries a key and may be repeated safely (TH-NTR-3). */

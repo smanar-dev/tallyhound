@@ -382,6 +382,16 @@ function createApp({ store, sms, email, ai, clock, log, files, voice, cut, layer
         return lettersIn(T, firmId, c, String(text || ""), attachments, { attachmentsHeld });
       }, { emails: [from0] });
     },
+    /** Someone told the mail layer itself to stop writing to them. Opt-out always wins: every letter to that address stops, as if they had used our link. */
+    async layerOptOut({ firmId, address, providerId }) {
+      const a = addr(address); if (!a) return { handled: true, client: null };
+      return withFirm(firmId, async (T) => {
+        if (seen(T, providerId)) return { handled: true, duplicate: true };
+        const c = T.S.clients.find((x) => x.email && x.email.toLowerCase() === a); if (c) { T.stopEmail(c.id, "asked the mail service"); return { handled: true, client: c.id }; }
+        const pc = T.contactByAddress ? T.contactByAddress(a) : null; if (pc) { T.stopContact(pc.c.id, pc.p.id); return { handled: true, client: pc.c.id, contact: true }; }
+        return { handled: true, client: null };
+      }, { emails: [a] });
+    },
     /** A letter bounced (TH-EML-8): the address stops being written to and a person is told. */
     async layerBounce({ firmId, to, providerId }) { const a = addr(to); return withFirm(firmId, async (T) => { if (seen(T, providerId)) return { handled: true, duplicate: true }; const c = T.S.clients.find((x) => x.email && x.email.toLowerCase() === a); if (!c) { const pc = T.contactByAddress ? T.contactByAddress(a) : null; if (pc) { T.contactBounced(pc.c.id, pc.p.id); return { handled: true, client: pc.c.id, contact: true }; } } if (!c || !T.emailBounced) return { handled: true, client: null }; T.emailBounced(c.id); return { handled: true, client: c.id }; }, { emails: [a] }); },
     /** TH-NTR-7, 8: once a night. Every mirrored engagement is compared with what the layer holds; anything that differs is put back

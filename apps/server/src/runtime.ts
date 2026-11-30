@@ -61,7 +61,8 @@ export const layerOps = {
     const miss = ["NEETER_BASE_URL", "NEETER_PARTNER_KEY"].concat(poll ? [] : ["NEETER_WEBHOOK_SECRET"]).filter((k) => !get(k)); if (miss.length) throw new Error("missing " + miss.join(", "));
     if (!/^https:\/\//.test(get("NEETER_BASE_URL"))) throw new Error("the mail layer's base address must start with https://");
     if (!poll && get("NEETER_WEBHOOK_SECRET").length < 32) throw new Error("the mail layer's webhook secret is shorter than 32 characters");
-    return ["letters " + (get("NEETER_SEND") === "due_date" ? "by DUE DATE (the layer's own wording; pilot stopgap)" : "sent in Tallyhound's words"), "replies " + (poll ? "fetched by the timer" : "pushed to " + app + "/hooks/neeter")].join("; ");
+    if (get("NEETER_TRANSPORT") && !["rest", "a2a"].includes(get("NEETER_TRANSPORT"))) throw new Error("NEETER_TRANSPORT must be rest or a2a");
+    return ["spoken to " + (get("NEETER_TRANSPORT") === "a2a" ? "as an agent (A2A)" : "over REST"), "letters " + (get("NEETER_SEND") === "due_date" ? "by DUE DATE (the layer's own wording; pilot stopgap)" : "sent in Tallyhound's words"), "replies " + (poll ? "fetched by the timer" : "pushed to " + app + "/hooks/neeter")].join("; ");
   }
 };
 export function runtime() {
@@ -103,7 +104,7 @@ export function runtime() {
   // it calls us with replies, or we ask it every few minutes.
   const layerSend = (env("NEETER_SEND") || "letters") as "letters" | "due_date", layerReplies = (env("NEETER_REPLIES") || "webhook") as "webhook" | "poll";
   if (!["letters", "due_date"].includes(layerSend)) throw new Error("NEETER_SEND must be letters or due_date"); if (!["webhook", "poll"].includes(layerReplies)) throw new Error("NEETER_REPLIES must be webhook or poll");
-  const layerRaw: MailLayer | undefined = layerName === "neeter" ? neeter({ baseUrl: need("NEETER_BASE_URL"), partnerKey: need("NEETER_PARTNER_KEY"), keys: layerKeys(mailboxStore, secrets0), clock, log, send: layerSend, trace: env("NEETER_TRACE") === "on" }) : layerName === "fake" ? fakeLayer(clock) : undefined;
+  const layerRaw: MailLayer | undefined = layerName === "neeter" ? neeter({ baseUrl: need("NEETER_BASE_URL"), partnerKey: need("NEETER_PARTNER_KEY"), keys: layerKeys(mailboxStore, secrets0), clock, log, send: layerSend, transport: env("NEETER_TRANSPORT") === "a2a" ? "a2a" : "rest", trace: env("NEETER_TRACE") === "on" }) : layerName === "fake" ? fakeLayer(clock) : undefined;
   const mailboxes = layerRaw ? createMailboxes({ store: mailboxStore, secrets: secrets0, layer: guarded(layerRaw), google: sk.google, microsoft: sk.microsoft, appUrl, stateSecret: need("TH_LINK_SECRET"), clock, log }) : undefined;
   const app = createApp({ store, sms, email, ai, clock, log, files: storage ? storage.files : undefined, voice, cut: pdfCut, layer: mailboxes ? mailboxes.pipeline : undefined });
   if (mailboxes) mailboxes.onChange(async (firmId, userId, info) => { await app.withFirm(firmId, (T: Engine) => T.setMailbox(userId, info)); });

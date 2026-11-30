@@ -17,16 +17,52 @@
 //                     the project's due date is set to tomorrow and Neeter's own wording goes. A stopgap for the pilot only.
 //   Replies: pushed to POST /hooks/neeter, or fetched with listEvents when Neeter cannot call us (the worker's layerPoll).
 // The paths and fields below must match docs/neeter/contract.json; apps/server/test/neeter.test.ts checks that they do.
+//
+// Neeter's answer of November 2026 (docs/neeter/ANSWERS.md): it will offer no REST interface. Everything goes through an agent it builds
+// for Tallyhound, spoken to with the A2A protocol. So the same operations can travel a second way (transport: "a2a"): each call is one
+// A2A `message/send` whose single data part holds the operation's name and exactly the fields the contract lists for it, and whose
+// messageId is the key that makes a repeat harmless. Only data parts are read back. Any text the agent writes is ignored: Tallyhound
+// never takes a decision, or wording, from the layer. docs/neeter/AGENT.md is the specification handed to Neeter.
+import { randomUUID } from "node:crypto";
 import { LayerError, type LayerEvent, type LayerProject, type MailLayer, type TaskStatus } from "../../maillayer.ts";
 
 export const KEY_DAYS = 90;
 export interface KeyStore { get(firmId: string): Promise<{ key: string; issuedAt: Date } | null>; put(firmId: string, key: string, issuedAt: Date): Promise<void> }
-export interface NeeterDeps { baseUrl: string; partnerKey: string; keys: KeyStore; clock: () => Date; fetch?: typeof fetch; log?: (event: string, ...ids: unknown[]) => void; timeoutMs?: number; send?: "letters" | "due_date"; trace?: boolean }
+export interface NeeterDeps { baseUrl: string; partnerKey: string; keys: KeyStore; clock: () => Date; fetch?: typeof fetch; log?: (event: string, ...ids: unknown[]) => void; timeoutMs?: number; send?: "letters" | "due_date"; trace?: boolean; transport?: "rest" | "a2a" }
+/** The contract's name for each call (its operationId), which is the skill asked of the agent when the transport is A2A. */
+export const OPS: Record<string, string> = { "GET /v1/partner": "whoAmI", "POST /v1/keys": "makeFirmKey", "POST /v1/keys/{id}": "revokeFirmKey", "POST /v1/assistants": "provision", "DELETE /v1/assistants/{id}": "remove",
+  "POST /v1/assistants/{id}/projects": "createProject", "PUT /v1/assistants/{id}/projects/{id}": "updateProject", "PATCH /v1/assistants/{id}/projects/{id}": "setDueDate", "GET /v1/assistants/{id}/projects/{id}": "getProject",
+  "DELETE /v1/assistants/{id}/projects/{id}": "forgetProject", "POST /v1/assistants/{id}/projects/{id}/tasks": "createTask", "PUT /v1/assistants/{id}/projects/{id}/tasks/{id}": "updateTask",
+  "POST /v1/assistants/{id}/projects/{id}/letters": "sendLetter", "GET /v1/assistants/{id}/events": "listEvents" };
+/** A2A task states that mean the agent will not do it. Anything else that is not "completed" is "not yet": the same message is sent again later. */
+const A2A_NO = ["failed", "rejected", "canceled", "input-required", "auth-required"];
 export const template = (path: string) => path.replace(/\?.*$/, "").replace(/\/(assistants|projects|tasks|letters|keys)\/[^/]+/g, "/$1/{id}");
 
 export function neeter(d: NeeterDeps): MailLayer & { rotateKey(firmId: string): Promise<void>; keyAge(firmId: string): Promise<number | null> } {
   const f = d.fetch || fetch, base = d.baseUrl.replace(/\/+$/, ""), say = d.log || (() => {});
+  // One operation as one A2A message to the agent at baseUrl (JSON-RPC 2.0, method message/send).
+  async function a2a(key: string, method: string, path: string, body?: unknown, idem?: string): Promise<Record<string, unknown>> {
+    const op = OPS[method + " " + template(path)]; if (!op) throw new LayerError("refused", "The email service has no such operation");
+    const ids: Record<string, string> = {}; path.replace(/\?.*$/, "").replace(/\/(assistants|projects|tasks)\/([^/]+)/g, (m, k: string, v: string) => { ids[k.slice(0, -1) + "_id"] = decodeURIComponent(v); return m; });
+    const q = new URLSearchParams(path.split("?")[1] || ""), data = { op, ...ids, ...(q.get("cursor") ? { cursor: q.get("cursor") } : {}), ...(q.get("include") ? { include: q.get("include")!.split(",") } : {}), ...((body as Record<string, unknown>) || {}) };
+    const messageId = idem || randomUUID(), t0 = Date.now(), trace = (st: number | string) => { if (d.trace) say("layer_call", "a2a", op, st, Date.now() - t0); }; let r: Response;
+    try { r = await f(base, { method: "POST", headers: { authorization: "Bearer " + key, "content-type": "application/json" }, signal: AbortSignal.timeout(d.timeoutMs || 15000),
+      body: JSON.stringify({ jsonrpc: "2.0", id: messageId, method: "message/send", params: { message: { kind: "message", role: "user", messageId, parts: [{ kind: "data", data }] }, configuration: { blocking: true, acceptedOutputModes: ["application/json"] } } }) }); }
+    catch { trace("no answer"); throw new LayerError("unreachable", "The email service could not be reached"); }
+    trace(r.status);
+    if (r.status >= 500 || r.status === 429 || r.status === 408) throw new LayerError("unreachable", "The email service is not answering (" + r.status + ")");
+    if (!r.ok) throw new LayerError("refused", "The email service refused the request (" + r.status + ")");
+    const j = (await r.json().catch(() => ({}))) as { error?: { code?: number }; result?: { kind?: string; status?: { state?: string }; parts?: { kind?: string; data?: unknown }[]; artifacts?: { parts?: { kind?: string; data?: unknown }[] }[] } };
+    if (j.error) { if (method === "GET" && j.error.code === -32001) return { missing: true }; throw new LayerError("refused", "The email service refused the request (" + (j.error.code || "error") + ")"); }
+    const res = j.result || {}, state = res.kind === "task" ? String((res.status && res.status.state) || "") : "completed";
+    if (A2A_NO.includes(state)) throw new LayerError("refused", "The email service would not do that (" + state + ")");
+    if (state !== "completed") throw new LayerError("unreachable", "The email service has not finished (" + (state || "no state") + ")");   // asked again later with the same messageId
+    const parts = res.kind === "task" ? (res.artifacts || []).flatMap((a) => a.parts || []) : res.parts || [], part = parts.find((x) => x.kind === "data" && x.data && typeof x.data === "object");
+    const out = ((part && part.data) || {}) as Record<string, unknown>; if (method === "GET" && out.error === "not_found") return { missing: true };
+    return out;
+  }
   async function raw(key: string, method: string, path: string, body?: unknown, idem?: string): Promise<Record<string, unknown>> {
+    if (d.transport === "a2a") return a2a(key, method, path, body, idem);
     let r: Response; const t0 = Date.now(), trace = (st: number | string) => { if (d.trace) say("layer_call", method, template(path), st, Date.now() - t0); };
     try { r = await f(base + path, { method, headers: { authorization: "Bearer " + key, "content-type": "application/json", ...(idem ? { "idempotency-key": idem } : {}) }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(d.timeoutMs || 15000) }); }
     catch { trace("no answer"); throw new LayerError("unreachable", "The email service could not be reached"); }

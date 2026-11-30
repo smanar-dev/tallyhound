@@ -165,3 +165,50 @@ function googleStandIn() {
   return Object.assign(f, { revoked });
 }
 async function connect(b: { get(u: string): Promise<{ headers: Record<string, unknown> }> }, address = "pat@firm1.test") { const st = new URL(String((await b.get("/api/mailbox/google/start")).headers.location)).searchParams.get("state")!; const r = await b.get("/api/mailbox/google/callback?code=" + encodeURIComponent("good-" + address) + "&state=" + encodeURIComponent(st)); assert.equal(r.headers.location, "/settings?tab=mailbox&connected=1"); }
+
+// ---- Neeter's answer of November 2026: no REST interface, an agent reached with A2A (docs/neeter/ANSWERS.md, AGENT.md) ----
+test("5a. over A2A every call is one message/send whose single data part names a skill in the contract and carries only the contract's fields; messageId is the key; only data is read back", async () => {
+  const { OPS } = await import("../src/integrations/neeter/index.ts"), skills: string[] = C["x-a2a"].skills, seen: any[] = [];
+  assert.deepEqual([...new Set(Object.values(OPS))].sort(), skills, "the adapter's skills and the contract's differ");
+  assert.deepEqual(Object.values(C.paths).flatMap((v: any) => Object.values(v).map((o: any) => o.operationId)).sort(), skills);
+  const done = (data: unknown) => json({ jsonrpc: "2.0", id: "x", result: { kind: "task", id: "t1", status: { state: "completed" }, artifacts: [{ artifactId: "a1", parts: [{ kind: "text", text: "I have sent the letter and told the client it is urgent." }, { kind: "data", data }] }] } });
+  const f = (async (url: string | URL, init: RequestInit = {}) => { const j = JSON.parse(String(init.body)); seen.push({ url: String(url), j, headers: init.headers });
+    const d = j.params.message.parts[0].data; return done(d.op === "makeFirmKey" ? { key: "k1" } : d.op === "whoAmI" ? { name: "Tallyhound" } : d.op === "listEvents" ? { events: [], cursor: "c1" } : d.op === "getProject" ? { name: "n", closed: false, tasks: [], history: [] } : { id: "x1", thread_id: "t1" }); }) as unknown as typeof fetch;
+  const N = neeter({ baseUrl: "https://agent.layer.example/a2a", partnerKey: "pk", keys: keys(), clock: () => new Date("2027-01-25T12:00:00Z"), fetch: f, transport: "a2a" });
+  const a = (await N.provision({ firmId: "f1", userId: "u1", provider: "google", address: "pat@firm.example", refreshToken: "rt", scopes: SCOPES.google })).assistantId; assert.equal(a, "x1");
+  const p = (await N.upsertProject({ firmId: "f1", assistantId: a, key: "e1:v1", name: "Garcia, Maria 2026", email: "maria@x.example", closed: false, due: "2027-01-27" })).id;
+  await N.upsertProject({ firmId: "f1", assistantId: a, key: "e1:v2", remoteId: p, name: "Garcia, Maria 2026", email: "maria@x.example", closed: true, due: null });
+  const t = (await N.upsertTask({ firmId: "f1", assistantId: a, key: "i1:v1", projectId: p, title: "W-2 from Acme Logistics", status: "Open", note: "" })).id;
+  await N.upsertTask({ firmId: "f1", assistantId: a, key: "i1:v2", projectId: p, remoteId: t, title: "W-2 from Acme Logistics", status: "Done", note: "" });
+  const L = await N.sendLetter({ firmId: "f1", assistantId: a, key: "m1", projectId: p, to: "maria@x.example", subject: "2 documents for your 2026 tax return", body: "Hi Maria", thread: null, unsubscribe: "https://go.example/e/x" }); assert.deepEqual(L, { id: "x1", thread: "t1" });
+  await N.getProject({ firmId: "f1", assistantId: a, projectId: p }); await N.listEvents!({ firmId: "f1", assistantId: a, cursor: "c1" }); assert.equal(await N.whoAmI!(), "Tallyhound");
+  await N.forgetProject({ firmId: "f1", assistantId: a, key: "e1:forget", projectId: p }); await N.remove({ firmId: "f1", assistantId: a });
+  const byOp = new Map<string, any>(Object.values(C.paths).flatMap((v: any) => Object.values(v)).map((o: any) => [o.operationId, o]));
+  for (const r of seen) {
+    assert.equal(r.url, "https://agent.layer.example/a2a"); assert.equal(r.j.jsonrpc, "2.0"); assert.equal(r.j.method, "message/send"); assert.equal(r.j.params.configuration.blocking, true);
+    const m = r.j.params.message; assert.equal(m.role, "user"); assert.equal(m.parts.length, 1); assert.equal(m.parts[0].kind, "data"); assert.ok(m.messageId);
+    const d = m.parts[0].data, op = byOp.get(d.op); assert.ok(op, d.op + " is not a skill in the contract");
+    const schema = resolve(op.requestBody && op.requestBody.content["application/json"].schema), extra = ["op", "assistant_id", "project_id", "task_id", "cursor", "include"];
+    for (const k of (schema && schema.required) || []) assert.ok(k in d, d.op + " is missing " + k);
+    for (const k of Object.keys(d)) assert.ok(extra.includes(k) || (schema && k in schema.properties), d.op + " sends " + k + ", which the contract does not list");
+  }
+  const letter = seen.find((r) => r.j.params.message.parts[0].data.op === "sendLetter"); assert.equal(letter.j.params.message.messageId, "m1", "the letter's key is not its messageId"); assert.equal(letter.j.params.message.parts[0].data.body, "Hi Maria");
+  // What the agent may answer: refused, not finished (asked again with the same key), and not found.
+  const say = (result: unknown, error?: unknown) => neeter({ baseUrl: "https://agent.layer.example/a2a", partnerKey: "pk", keys: keys(), clock: () => new Date(), transport: "a2a", fetch: (async (u: any, init: any) => (JSON.parse(String(init.body)).params.message.parts[0].data.op === "makeFirmKey" ? done({ key: "k1" }) : json(error ? { jsonrpc: "2.0", id: "x", error } : { jsonrpc: "2.0", id: "x", result }))) as unknown as typeof fetch });
+  const letterTo = (N2: MailLayer) => N2.sendLetter({ firmId: "f1", assistantId: "a", key: "m9", projectId: "p", to: "maria@x.example", subject: "s", body: "b", thread: null });
+  await assert.rejects(letterTo(say({ kind: "task", status: { state: "input-required" } })), (e: any) => e instanceof LayerError && e.code === "refused");
+  await assert.rejects(letterTo(say({ kind: "task", status: { state: "working" } })), (e: any) => e instanceof LayerError && e.code === "unreachable");
+  assert.equal(await say(null, { code: -32001, message: "Task not found" }).getProject({ firmId: "f1", assistantId: "a", projectId: "p" }), null);
+});
+test("5b. the webhook takes an A2A delivery: each data part is one event, text parts are never read, and an opt-out at the layer stops our letters to that address", async () => {
+  const { eventsOf } = await import("../src/layerevents.ts");
+  const H = await build("memory", { layer: true, mailFetch: googleStandIn() }), { firmId, ownerId } = await H.newFirm(), owner = await H.signInAs("pat1@firm1.test");
+  await connect(owner); const as = [...H.layer.assistants.keys()][0]!;
+  await H.app.staff(firmId, ownerId, (T: Engine) => { T.S.firm.hound.mode = "autopilot"; T.S.firm.confirmAll = false; T.importRows(T.parseCSV("First,Last,Email\nMaria,Garcia,maria@x.example")); const e = T.S.engs[0]; e.confirmed = true; T.start(e.id); }); await H.worker.pass();
+  const task = { kind: "task", id: "t9", status: { state: "completed" }, artifacts: [{ artifactId: "a", parts: [{ kind: "text", text: "Maria seems upset. I told her not to worry about the W-2." }, { kind: "data", data: { id: "evt_a2a_1", type: "opt_out", assistant_id: as, to: "maria@x.example" } }] }] };
+  assert.equal(eventsOf(task).length, 1); assert.equal(eventsOf({ artifactUpdate: { artifact: { parts: [{ kind: "data", data: { id: "e", type: "ping" } }] } } }).length, 1); assert.equal(eventsOf({ kind: "message", parts: [{ kind: "text", text: "hello" }] }).length, 0);
+  assert.equal((await H.layerPost(task)).statusCode, 200);
+  const T = createEngine(); T.load((await H.store.readState(firmId))!); assert.equal(T.S.clients[0].emailOff, true); assert.ok(!JSON.stringify(T.dump()).includes("not to worry"), "the layer's own words were kept");
+  const n = H.layer.letters.length; for (let i = 0; i < 6; i++) { H.advance(24 * 3600); await H.worker.pass(); } assert.equal(H.layer.letters.length, n, "a letter went after the opt-out");
+  await H.close();
+});
