@@ -332,19 +332,36 @@ function createApp({ store, sms, email, ai, clock, log, files, voice, cut, layer
     // Words that came with a document were kept with it and answered in the one reply. Words alone are read as a reply.
     const text = out.docs.length ? "" : String(body || "").trim();
     if (text && e) {
-      let r = await ask(prompts.readText(T, e, text), { tier: "quick" });
+      let r = await ask(prompts.readText(T, e, T.scrub(text).text), { tier: "quick" });   // the model never sees an SSN, card or account number
       // The layer's own reading is one more suggestion. It is used only when ours has none, and the engine checks it like any other.
-      if ((!r || !r.intent) && opt.proposed === "Completed" && !out.docs.length) r = { intent: "already_sent", confidence: "high", legacy_intent: "other_update", item_id: null };
+      // Audit: the layer's own guess at a status is never read as a decision (CLAUDE.md: never read a decision out of the layer).
       out.intent = T.inboundReply(c.id, text, r);
     }
     return out;
   }
 
+  // Mail from an address nobody knows, or whose sender could not be confirmed. Attachments are kept and read so a person can file them
+  // (a spouse writing from another address is common), but nothing is sent back and nothing reaches a client's file until someone assigns it.
+  // Daily caps stop a stranger running up the bill or the size of the firm's state (red team): 20 files and 30 text items a day, the rest counted on one line.
+  const UNKNOWN_TEXTS_PER_DAY = 30;
+  async function unconfirmed(T, firmId, { from, body, attachments, why, known, channel }) {
+    const day = new Date(T.S.now).toISOString().slice(0, 10), u = (T.S.firm.unknownReads = T.S.firm.unknownReads && T.S.firm.unknownReads.day === day ? T.S.firm.unknownReads : { day, n: 0, t: 0, over: 0 });
+    const files = (attachments || []).filter((f) => kindOf(f) === "ok"), room = Math.max(0, UNKNOWN_FILES_PER_DAY - u.n), take = T.canRead() ? files.slice(0, room) : [];
+    u.n += take.length; const out = { handled: true, client: null, docs: [], unverified: !!why || undefined };
+    if (take.length) { const got = await readAll(T, null, firmId, take); for (const sp of got.specs) { sp.from = from; const d = T.inboundDoc(null, sp, channel || "email"); if (d) { filed(d, sp); out.docs.push(d.state); const y = T.S.tray.find((t) => t.docId === d.id); if (y && why) { y.why = why; y.claims = known ? known.id : null; } } } }
+    const text = T.scrub(String(body || "")).text.slice(0, 500).trim(), skipped = files.length - take.length;
+    if (text || skipped || why) {
+      if ((u.t || 0) >= UNKNOWN_TEXTS_PER_DAY) { u.over = (u.over || 0) + 1; const line = T.S.tray.find((t) => t.flood === day); if (line) line.text = u.over + " more emails from unknown senders today were not kept, one at a time. Mail from clients is not affected."; else T.S.tray.push({ id: "y" + Date.now() + "f", flood: day, text: "1 more email from an unknown sender today was not kept. Mail from clients is not affected.", from: "", at: new Date(T.S.now), channel: channel || "email" }); }
+      else { u.t = (u.t || 0) + 1; T.S.tray.push({ id: "y" + Date.now() + Math.random().toString(36).slice(2, 6), text: (text || "") + (skipped ? (text ? " " : "") + "[" + skipped + " attachment" + (skipped === 1 ? " was" : "s were") + " not kept. Ask the sender to send again.]" : ""), from, at: new Date(T.S.now), channel: channel || "email", why: why || undefined, claims: why && known ? known.id : undefined }); }
+    }
+    if (why) say("email_unverified", firmId, from);
+    return out;
+  }
   return {
     withFirm,
     kindOf,
     /** A reply the mail layer read in a preparer's mailbox (TH-EML-9). Only a sender on the firm's client list is ever acted on. */
-    async layerReply({ firmId, from, text, proposed, attachments, attachmentsHeld, providerId }) {
+    async layerReply({ firmId, from, text, proposed, attachments, attachmentsHeld, providerId, verified, thread }) {
       const from0 = addr(from);
       return readFirst(firmId, async (T) => {
         if (seen(T, providerId)) return { handled: true, duplicate: true };
@@ -353,11 +370,16 @@ function createApp({ store, sms, email, ai, clock, log, files, voice, cut, layer
         if (!c) {
           // A contact on someone's return (a spouse with their own documents) writing back: a stop is honoured, anything else goes to a person.
           const pc = T.contactByAddress ? T.contactByAddress(from0) : null;
+          if (pc && verified !== true) return unconfirmed(T, firmId, { from: from0, body: text, attachments, why: "Says it is from " + pc.p.name + " (a contact of " + pc.c.first + " " + pc.c.last + "), but the sender could not be confirmed", known: pc.c, channel: "email" });
           if (pc) { const r = T.contactReply(pc.c.id, pc.p.id, String(text || ""), (attachments || []).length + (attachmentsHeld || 0)); return { handled: true, client: pc.c.id, contact: true, stop: r === "stop" || undefined }; }
           say("layer_reply_unknown", firmId); return { handled: true, client: null };
         }
+        // Red team / audit: the From line alone proves nothing. A reply is the client's only when the layer says the sender passed its checks,
+        // or it came on the thread Tallyhound started with that client. Otherwise it waits for a person, like unconfirmed mail at the firm's address.
+        const e0 = T.engOf(c.id), ok = verified === true || (!!thread && !!e0 && !!e0.thread && String(e0.thread) === String(thread));
+        if (!ok) return unconfirmed(T, firmId, { from: from0, body: text, attachments, why: "Says it is from " + c.first + " " + c.last + ", but the sender could not be confirmed", known: c, channel: "email" });
         if (!T.canRead()) { await hold(T, firmId, c, attachments, "email"); if (!T.access().ok) T.inboundEmail(c.id, String(text || ""), [], null); return { handled: true, client: c.id, held: true }; }
-        return lettersIn(T, firmId, c, String(text || ""), attachments, { proposed, attachmentsHeld });
+        return lettersIn(T, firmId, c, String(text || ""), attachments, { attachmentsHeld });
       }, { emails: [from0] });
     },
     /** A letter bounced (TH-EML-8): the address stops being written to and a person is told. */
@@ -415,7 +437,7 @@ function createApp({ store, sms, email, ai, clock, log, files, voice, cut, layer
         if (specs.length > 1 && c && cands.length < 2) { const res = T.inboundBundle(c.id, specs, "text"); res.docs.forEach((d, i) => { filed(d, specs[i]); out.docs.push(d.state); }); }
         else for (const spec of specs) { const oc = ownerOf(T, cands, spec, c); if (oc && oc !== c) { spec.recipient = "self"; out.routed = (out.routed || []).concat(oc.id); } if (!oc) spec.from = shown; const d = T.inboundDoc(oc ? oc.id : null, spec, "text"); if (d) { filed(d, spec); out.docs.push(d.state); } }
         if (bad && !specs.length && c) { T.inboundUnusable(c.id, bad, "text"); out.unusable = bad; }
-        if (text) { const r = e ? await ask(prompts.readText(T, e, text), { tier: "quick" }) : null; out.intent = T.inboundText(c ? c.id : null, text, r, shown); }
+        if (text) { const r = e ? await ask(prompts.readText(T, e, T.scrub(text).text), { tier: "quick" }) : null; out.intent = T.inboundText(c ? c.id : null, text, r, shown); }
         return out;
       }, { mobile: digits(from) });
     },
@@ -437,16 +459,9 @@ function createApp({ store, sms, email, ai, clock, log, files, voice, cut, layer
         const pc = !c && trusted !== false && T.contactByAddress ? T.contactByAddress(from) : null;
         if (pc) { const r = T.contactReply(pc.c.id, pc.p.id, String(body || ""), 0); if (r === "stop" || !(attachments || []).some((f) => kindOf(f) === "ok")) return { handled: true, client: pc.c.id, contact: true, stop: r === "stop" || undefined }; }
         if (!c) {
-          // Unknown or unconfirmed sender. Attachments are kept and read so a person can file them (a spouse writing from another address is common),
-          // but nothing is sent back and nothing reaches a client's file until someone assigns it. A daily cap stops a stranger running up the bill.
-          const day = new Date(T.S.now).toISOString().slice(0, 10), u = (T.S.firm.unknownReads = T.S.firm.unknownReads && T.S.firm.unknownReads.day === day ? T.S.firm.unknownReads : { day, n: 0 });
-          const files = (attachments || []).filter((f) => kindOf(f) === "ok"), room = Math.max(0, UNKNOWN_FILES_PER_DAY - u.n), take = T.canRead() ? files.slice(0, room) : [], why = trusted === false ? (known ? "Says it is from " + known.first + " " + known.last + ", but the sender could not be confirmed" : "The sender could not be confirmed") : null;
-          u.n += take.length; const out = { handled: true, client: null, docs: [], unverified: trusted === false || undefined };
-          if (take.length) { const got = await readAll(T, null, firmId, take); for (const sp of got.specs) { sp.from = from; const d = T.inboundDoc(null, sp, "email"); if (d) { filed(d, sp); out.docs.push(d.state); const y = T.S.tray.find((t) => t.docId === d.id); if (y && why) { y.why = why; y.claims = known ? known.id : null; } } } }
-          const text = T.scrub(String(body || "")).text.slice(0, 500).trim(), skipped = files.length - take.length;
-          if (text || skipped || why) T.S.tray.push({ id: "y" + Date.now() + Math.random().toString(36).slice(2, 6), text: (text || "") + (skipped ? (text ? " " : "") + "[" + skipped + " attachment" + (skipped === 1 ? " was" : "s were") + " not kept. Ask the sender to send again.]" : ""), from, at: new Date(T.S.now), channel: "email", why: why || undefined, claims: why && known ? known.id : undefined });
-          if (why) say("email_unverified", firmId, from);
-          return out;
+          // Unknown or unconfirmed sender: kept for a person, never filed to a client on its own word (docs/INTEGRATIONS.md).
+          const why = trusted === false ? (known ? "Says it is from " + known.first + " " + known.last + ", but the sender could not be confirmed" : "The sender could not be confirmed") : null;
+          return unconfirmed(T, firmId, { from, body, attachments, why, known, channel: "email" });
         }
         const e = T.engOf(c.id), specs = [];
         if (!T.canRead()) { await hold(T, firmId, c, attachments, "email"); if (!T.access().ok) T.inboundEmail(c.id, String(body || ""), [], null); return { handled: true, client: c.id, held: true }; }
@@ -454,7 +469,7 @@ function createApp({ store, sms, email, ai, clock, log, files, voice, cut, layer
         const got = await readAll(T, c, firmId, attachments), others = [];
         for (const sp of got.specs) { const oc = ownerOf(T, cands, sp, c); if (oc !== c) { sp.recipient = "self"; const d = T.inboundDoc(oc.id, sp, "email"); if (d) { filed(d, sp); others.push(oc.id); } } else specs.push(sp); }
         if (got.bad && !specs.length && !others.length && !String(body || "").trim()) { T.inboundUnusable(c.id, got.bad, "email"); return { handled: true, client: c.id, unusable: got.bad, docs: [] }; }
-        const r = await ask(prompts.readEmail(T, e, String(body || "")), { tier: "quick" });
+        const r = await ask(prompts.readEmail(T, e, T.scrub(String(body || "")).text), { tier: "quick" });
         const res = T.inboundEmail(c.id, String(body || ""), specs, r);
         res.docs.forEach((d, i) => { filed(d, specs[i]); });
         if (byStaff && e) T.timeline ? T.timeline(e, "Email forwarded in by " + byStaff) : null;
@@ -487,7 +502,7 @@ function createApp({ store, sms, email, ai, clock, log, files, voice, cut, layer
     // Create a firm's workspace.
     // The client's taps from the check-in page. The page itself needs no login: it is reached by a signed link (T-68).
     async checkinAnswers(firmId, clientId, answers) { return withFirm(firmId, async (T) => { if (!T.client(clientId)) throw new Error("Unknown client"); const a = Object.assign({}, answers || {}); delete a.topics; delete a.custom;   // only the model's reading may set these, never the browser
-      if (String(a.note || "").trim()) { const r = await ask(prompts.checkinNote(T, a.note)); if (r) { a.topics = [].concat(r.topics || []).filter((k) => typeof k === "string"); a.custom = [].concat(r.documents || []).filter((k) => typeof k === "string"); } }
+      if (String(a.note || "").trim()) { const r = await ask(prompts.checkinNote(T, T.scrub(String(a.note)).text)); if (r) { a.topics = [].concat(r.topics || []).filter((k) => typeof k === "string"); a.custom = [].concat(r.documents || []).filter((k) => typeof k === "string"); } }
       return T.checkinDone(clientId, a); }); },
     // Fills in Spanish wording for custom requests that lack it. Safe to call after any staff action that adds one.
     async translateCustoms(firmId) { return withFirm(firmId, async (T) => { const L = T.needsSpanish(); if (!L.length) return 0; const r = await ask(prompts.translateRequests(L.map((i) => i.custom))); let n = 0; ((r && r.es) || []).forEach((t, k) => { if (L[k] && typeof t === "string" && T.setCustomEs(L[k].id, t)) n++; }); return n; }); },

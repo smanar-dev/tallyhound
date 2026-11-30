@@ -6,6 +6,7 @@ For counsel and for whoever signs. Not legal advice; points to settle, from the 
 
 - [ ] **White label.** No Neeter name, logo, domain, link, header or sender address on anything a CPA or client can reach. Letters sent exactly as written, with nothing added. The CPA never needs a Neeter account or screen.
 - [ ] **Data processing terms** between Tallyhound and Neeter, flowing down to each firm. Neeter acts only on Tallyhound's instructions.
+- [ ] **Sender checks on replies.** Every reply event carries `thread_id` and, when the provider reports it, `sender_verified` (DMARC pass or DKIM aligned with the From domain). Without one of them Tallyhound treats the reply as unconfirmed and a person decides.
 - [ ] **What Neeter may hold:** client names and email addresses, form names and issuers, mailbox access limited to threads Tallyhound started and senders on the firm's client list. Nothing read from a document.
 - [ ] **No training** on client content by Neeter or any of its subprocessors (it says it uses Google Cloud Vertex AI).
 - [ ] **Location:** where data is hosted, where staff with production access sit, and the full list of its subprocessors. Under 26 CFR 301.7216-3, disclosure to a preparer's provider outside the United States needs the taxpayer's consent. Counsel decides whether engagement letters need wording.

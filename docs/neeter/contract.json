@@ -79,6 +79,14 @@
       "type": "string",
       "description": "reply: the sender's address. Only replies on threads Tallyhound started, from senders on the firm's client list, should be sent; Tallyhound drops anything else."
      },
+     "thread_id": {
+      "type": "string",
+      "description": "reply: the thread the reply came on, the same id the letter send returned. Tallyhound files a reply to a client only when it is on that client's thread or sender_verified is true."
+     },
+     "sender_verified": {
+      "type": "boolean",
+      "description": "reply: true only when the mailbox provider's own checks (DMARC, or DKIM aligned with the From domain) passed for this message. Leave it out when unknown. A reply that is neither verified nor on the client's thread waits for a person."
+     },
      "to": {
       "type": "string",
       "description": "bounce: the address that did not accept the letter."

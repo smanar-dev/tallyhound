@@ -501,14 +501,20 @@
      Tallyhound has no use for any of them, so they are removed before the message is stored, logged or shown to a model. */
   const luhn = (d) => { let t = 0, alt = false; for (let i = d.length - 1; i >= 0; i--) { let n = +d[i]; if (alt) { n *= 2; if (n > 9) n -= 9; } t += n; alt = !alt; } return t % 10 === 0; };
   function scrub(text) {
-    let t = String(text == null ? "" : text); const hit = [];
+    // Red team: unicode dashes and spaced separators are read as the plain hyphen they stand for.
+    let t = String(text == null ? "" : text).replace(/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g, "-"); const hit = [];
+    t = t.replace(/(^|[^\d-])(\d{3})\s*-\s*(\d{2})\s*-\s*(\d{4})(?![\d-])/g, (m, a) => { hit.push("ssn"); return a + "[SSN removed]"; });
     t = t.replace(/(^|[^\d-])(\d{3})[- .](\d{2})[- .](\d{4})(?![\d-])/g, (m, a) => { hit.push("ssn"); return a + "[SSN removed]"; });
     t = t.replace(/\b(ssn|ss#|social(?:\s+security)?(?:\s+(?:number|no\.?|#))?|itin|tax\s*id)(\s*(?:is|:|#|=)?\s*)(\d{9})\b/gi, (m, k, sep) => { hit.push("ssn"); return k + sep + "[SSN removed]"; });
     t = t.replace(/\b(?:\d[ -]?){13,19}\b/g, (m) => { const d = m.replace(/\D/g, ""); if (d.length >= 13 && d.length <= 19 && luhn(d)) { hit.push("card"); return "[card number removed]" + (/[ -]$/.test(m) ? " " : ""); } return m; });
+    // Nine digits on their own: an SSN, an ITIN or a routing number. Nothing Tallyhound needs is nine bare digits (a phone has ten).
+    t = t.replace(/(^|[^\d$.,-])(\d{9})(?![\d,]|\.\d)/g, (m, a) => { hit.push("ssn"); return a + "[number removed]"; });
+    // A date of birth: a date near "born", "birth" or "DOB".
+    t = t.replace(/\b(d\.?\s?o\.?\s?b\.?|born( on)?|birth ?(date|day)?|date of birth)(\s*(?:is|:|was|on|-)?\s*)((?:\d{1,2}[\/.-]\d{1,2}[\/.-](?:\d{4}|\d{2}))|(?:[a-z]{3,9}\.? \d{1,2},? \d{4})|(?:\d{1,2} [a-z]{3,9},? \d{4}))/gi, (m, k, _a, _b, sep) => { hit.push("dob"); return k + sep + "[date of birth removed]"; });
     t = t.replace(/\b(routing|account|acct|aba)(\s*(?:number|no\.?|num|#)?\s*(?:is|:|#|=)?\s*)(\d[\d -]{5,20}\d)\b/gi, (m, k, sep) => { hit.push("bank"); return k + sep + "[account number removed]"; });
     return { text: t, hit: [...new Set(hit)] };
   }
-  const SCRUB_WORD = { ssn: "a Social Security number", card: "a card number", bank: "a bank account number" };
+  const SCRUB_WORD = { ssn: "a Social Security number", card: "a card number", bank: "a bank account number", dob: "a date of birth" };
   function scrubIn(text, e) { const r = scrub(text); if (r.hit.length && e) { hlog(e, "guardrail", "Removed " + r.hit.map((k) => SCRUB_WORD[k]).join(" and ") + " from a message before storing it", "Tallyhound never keeps these. The rest of the message is unchanged.", "Rules"); audit("privacy.scrub", client(e.clientId).last + ": " + r.hit.join(", "), "Tallyhound"); } return r.text; }
   function remember(e, text, source) { if (!text) return; text = scrub(text).text; e.memory = e.memory || []; if (e.memory.some((m) => m.text === text)) return; e.memory.unshift({ at: new Date(S.now), text, source }); hlog(e, "memory", "Remembered: " + text, "Used to word and time future messages", source === "Claude" ? "Claude" : "Rules"); }
   // The day a late form may be chased. The date the payer must send it, moved off a weekend or a federal holiday: February 15, 2027 is Presidents' Day, so 1099-Bs are chased from February 16.
@@ -591,7 +597,7 @@
     return fill(TPL.en[code] ? code : "M3", c, null, { voice: c.voice, item: { form: "W2", payer: "Acme Health" }, n: 3, k: 2, doc_year: (S.firm.taxYear || 2026) - 1, link: LINK_SAMPLE + "/u/k3x9", list: "W-2 from Acme Health, 1099-INT from First Farmers Bank", question: PORTALQ[0][lang === "es" ? 2 : 1].replace("{year}", S.firm.taxYear || 2026), missing: "page 2 is missing", fix: "page 2", summary: "" });
   }
   function fill(code, c, e, extra) {
-    const lang = c && c.lang === "es" ? "es" : "en", voice = (extra && extra.voice && VOICES[extra.voice] ? extra.voice : voiceFor(c));
+    const lang = langOf(c), voice = (extra && extra.voice && VOICES[extra.voice] ? extra.voice : voiceFor(c));
     const LT = LETTERS() || LETTER_CODES.includes(code) ? LETTER : null, ltr = (v) => (LT ? LT[v][lang][code] || (lang !== "en" && LT.professional[lang][code]) || LT[v].en[code] || LT.professional.en[code] || null : null);
     const std = (S.firm.templates[lang] || {})[code] || ltr("professional") || TPL[lang][code] || TPL.en[code];
     const t = voice === "professional" || VOICE_FIXED.includes(code) ? std : (((S.firm.templatesBy || {})[voice] || {})[lang] || {})[code] || ltr(voice) || VOICE_TPL[voice][lang][code] || VOICE_TPL[voice].en[code] || std;
@@ -618,7 +624,12 @@
     // Email-first (UX review): one document is "it", and a reply by email is a letter too, so it opens with the client's name and is signed.
     if (!LETTERS() || !c || !c.first) return out;
     let o = /^L\d/.test(code) && +v.k === 1 ? out.replace(lang === "es" ? "Súbalos aquí" : "Upload them here", lang === "es" ? "Súbalo aquí" : "Upload it here") : out;
-    if (!/^L\d/.test(code) && !(extra && extra.bare) && !/^(Hi|Hello|Dear|Hola|Estimad)/.test(o)) o = (lang === "es" ? "Hola " : "Hi ") + c.first + ",\n\n" + o.replace(new RegExp("^(Thanks|Thank you|Gracias),? " + c.first + "[.,!]\\s*"), "$1. ") + "\n\n" + (lang === "es" ? "Gracias,\n" : "Thank you,\n") + v.sign_name + (v.sign_name !== S.firm.sender ? "\n" + S.firm.sender : "");
+    if (!/^L\d/.test(code) && !(extra && extra.bare) && !/^(Hi|Hello|Dear|Hola|Estimad)/.test(o)) {
+      // The greeting carries the name, so a leading "No rush, Maria." loses its ", Maria", and a voice's own sign-off at the end is not doubled (review). No regex is built from a name.
+      const nm = ", " + c.first; let b = o; const cut = b.indexOf(nm); if (cut > 0 && cut < 25 && /^[.,!]/.test(b.slice(cut + nm.length))) b = b.slice(0, cut) + b.slice(cut + nm.length);
+      if (v.sign_off && b.endsWith(String(v.sign_off))) b = b.slice(0, -String(v.sign_off).length).replace(/[\s,.-]+$/, ".");
+      o = (lang === "es" ? "Hola " : "Hi ") + c.first + ",\n\n" + b + "\n\n" + (lang === "es" ? "Gracias,\n" : "Thank you,\n") + v.sign_name + (v.sign_name !== S.firm.sender ? "\n" + S.firm.sender : "");
+    }
     return o;   // a firm name ending in a full stop does not double it; ¶ is a line break in a letter
   }
   function outputCheck(body, channel, vars) {
@@ -736,7 +747,7 @@
     // TH-EML-4: approve each letter or send on its own, for the firm and for one client. No model-written text reaches a client of an email-first firm.
     const H = LETTERS() ? Object.assign({}, H0, { aiLive: false, mode: c.sendMode === "approve" ? "copilot" : c.sendMode === "auto" ? "autopilot" : H0.mode }) : H0;
     let status = "delivered", after = "delivered";
-    if (!comp && H.mode === "copilot") { after = "approval"; status = H.aiLive ? "writing" : "approval"; if (PROACTIVE.includes(code)) S.msgs.forEach((x) => { if (x.engId === e.id && x.status === "approval" && PROACTIVE.includes(x.tpl)) { x.status = "discarded"; x.note = "Replaced by a newer draft"; } }); } else if (!comp && H.aiLive) status = "writing";
+    if (!comp && H.mode === "copilot") { after = "approval"; status = H.aiLive ? "writing" : "approval"; if (PROACTIVE.includes(code)) S.msgs.forEach((x) => { if (x.engId === e.id && x.status === "approval" && PROACTIVE.includes(x.tpl) && (x.contactId || null) === ((extra && extra.contact && extra.contact.id) || null)) { x.status = "discarded"; x.note = "Replaced by a newer draft"; } /* a contact's draft never replaces the client's (review) */ }); } else if (!comp && H.aiLive) status = "writing";
     const m = { id: id("m"), engId: e.id, dir: "out", kind: "auto", tpl: code, voice: voiceFor(c), body, base: body, channel: ch, at: new Date(S.now), status, after, sender: LETTERS() ? senderOf(c) || "firm" : undefined, itemId: it0 ? it0.id : null, why: (extra && extra.why) || "", ctx: { use: TPL_USE[code] || code, item: it0 ? (it0.custom || FORMS[it0.form].plain) + (it0.payer ? " from " + it0.payer : "") : "", missing: extra && extra.missing, fix: extra && extra.fix, doc_year: extra && extra.doc_year } };
     S.msgs.push(m); e.lastOut = new Date(S.now);
     if (status === "delivered") { meter(ch === "text" ? "segOut" : "email", ch === "text" ? segs(body) : 1); fairCheck(); } if (status === "writing") meter("write");
@@ -882,7 +893,7 @@
   const CAT = Object.fromEntries(CATALOG.map((r) => [r[0], r]));
   function catalog() {
     const o = S.firm.catalog || {}, y = S.firm.taxYear || 2026;
-    return CATALOG.map(([code, group, issuerLabel, ask, arrives, fl]) => ({ code, display: formDisplay(code), name: FORMS[code].plain, group, issuerLabel, ask: askPhrase(code), askStd: ask.replace("last year's", y + ""), arrives, holdUntil: RELEASE[code] ? releaseOf({ form: code }, { year: y }) : null, oneTime: !!fl.oneTime, newForYear: !!fl.newForYear, hidden: !!(o[code] && o[code].hidden), changed: !!(o[code] && o[code].ask) }));
+    return CATALOG.map(([code, group, issuerLabel, ask, arrives, fl]) => ({ code, display: formDisplay(code), name: FORMS[code].plain, group, issuerLabel, ask: askPhrase(code), askStd: ask.replace("last year's", String(y - 1)), arrives, holdUntil: RELEASE[code] ? releaseOf({ form: code }, { year: y }) : null, oneTime: !!fl.oneTime, newForYear: !!fl.newForYear, hidden: !!(o[code] && o[code].hidden), changed: !!(o[code] && o[code].ask) }));
   }
   /** How a kind of document is asked for when nobody knows who issues it: the firm's wording if it changed it, else the catalog's. */
   function askPhrase(code) { const r = CAT[code]; if (!r) return null; const o = (S.firm.catalog || {})[code]; return (o && o.ask) || r[3].replace("last year's", String((S.firm.taxYear || 2026) - 1)); }   // last year's return is the one before the year being prepared
@@ -907,7 +918,7 @@
      codes, payer and recipient names, a page number and the few words matched. Every token next to a $ sign and every number
      longer than four digits is dropped before anything is stored, here as well as in the reader. No file, and no full text. */
   const FIND_KINDS = ["payer", "schedule", "line", "recipient", "year"];
-  function cleanText(t) { return String(t || "").replace(/\$\s*[\d,.]+|[\d,.]*\d\s*\$/g, " ").replace(/(?<![\d,.])\d{2,}(?:[ .,-]\d+)+/g, (m) => (m.replace(/\D/g, "").length > 4 ? " " : m)).split(/\s+/).filter((w) => !(w.replace(/\D/g, "").length > 4)).join(" ").replace(/[<>{}]/g, "").trim(); }
+  function cleanText(t) { return String(t || "").replace(/\$\s*(?:[A-Za-z]{1,3}\.?\s*)?\d[\d,.]*(?:\s\d{3}(?!\d))*|[\d,.]*\d\s*\$/g, " ").replace(/(?<![\d,.])\d{2,}(?:[ .,-]\d+)+/g, (m) => (m.replace(/\D/g, "").length > 4 && !/^\d{4}[ .,-]\d{4}$/.test(m) ? " " : m)).split(/\s+/).filter((w) => !(w.replace(/\D/g, "").length > 4)).join(" ").replace(/[<>{}]/g, "").trim(); }
   function cleanFinding(f) {
     if (!f || !FIND_KINDS.includes(f.kind)) return null; const o = { kind: f.kind, src: ["organizer", "doc", "return"].includes(f.src) ? f.src : "doc" };
     if (f.form && FORMS[f.form]) o.form = f.form; if (f.payer) o.payer = cleanText(f.payer).slice(0, 60) || null; if (f.value) o.value = cleanText(f.value).slice(0, 40); if (f.recipient) o.recipient = cleanText(f.recipient).slice(0, 60);
@@ -953,7 +964,7 @@
     b.raw.forEach((r, k) => {
       const nm = nice(clean(g(r, "name"))), sp = nice(clean(g(r, "spouse"))), parts = nm.includes(",") ? nm.split(",").map((x) => x.trim()).reverse() : nm.replace(/\s*(&| and ).*$/i, "").split(" ");
       const first = nice(clean(g(r, "first"))) || (nm ? (parts.length > 1 ? parts.slice(0, -1).join(" ") : parts[0]) : ""), last = nice(clean(g(r, "last"))) || (nm && parts.length > 1 ? parts[parts.length - 1] : "");
-      const email = g(r, "email").trim().toLowerCase(), okEmail = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email), ref = clean(g(r, "ref")).slice(0, 40), rv = g(r, "returning").trim().toLowerCase();
+      const email = g(r, "email").trim().toLowerCase(), stoppedAddr = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) && addressStopped(email), okEmail = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) && !stoppedAddr, ref = clean(g(r, "ref")).slice(0, 40), rv = g(r, "returning").trim().toLowerCase();
       let phone = g(r, "mobile").replace(/\D/g, ""); if (phone.length === 11 && phone[0] === "1") phone = phone.slice(1); if (phone.length !== 10) phone = "";
       const spFirst = sp ? sp.split(/[ ,]/)[0] : "", household = sp ? first + " and " + (sp.includes(" ") && !sp.endsWith(" " + last) ? sp : spFirst + " " + last) : first + " " + last;
       const row = { n: k + 2, first, last, spouse: sp || null, household, email: okEmail ? email : "", phone, phoneE164: phone ? "+1" + phone : "", ref, returning: /^(y|yes|true|1|returning|existing|r|ret)$/.test(rv) ? true : /^(n|no|false|0|new)$/.test(rv) ? false : null, status: "ok", why: "", clientId: null, engId: null };
@@ -972,7 +983,7 @@
       if (sameNamePhone) { row.status = "possible_duplicate"; row.why = "Same name and phone as " + sameNamePhone.first + " " + sameNamePhone.last + ", with a different email"; row.like = sameNamePhone.id; out.push(row); return; }
       // Two rows with the same name and no email are probably one person entered twice: a person decides (QA review).
       const nk = (first + "|" + last).toLowerCase(); if (!okEmail && seenName.has(nk)) { const was = seenName.get(nk); row.status = "possible_duplicate"; row.why = "Same name as row " + was.n + ", and neither has an email. The same person twice?"; row.like = was.clientId; out.push(row); return; }
-      if (okEmail) { seenEmail.add(email); seenAt.set(email, row.n); } if (!okEmail) { row.status = "no_email"; row.why = email ? "Email is not valid: no letter goes until it is fixed" : "No email: no letter goes until one is added"; }
+      if (okEmail) { seenEmail.add(email); seenAt.set(email, row.n); } if (!okEmail) { row.status = "no_email"; row.why = stoppedAddr ? "This address asked to stop getting emails: no letter goes until the client gives another" : email ? "Email is not valid: no letter goes until it is fixed" : "No email: no letter goes until one is added"; }
       importCreate(b, row, r, g); out.push(row); if (!okEmail && !seenName.has(nk)) seenName.set(nk, row);
     });
     b.rows = out; b.status = "records"; b.dropped = b.head.filter((h, i) => b.sensitive[i]); delete b.raw;
@@ -980,7 +991,7 @@
     return importView(bid);
   }
   function importCreate(b, row, r, g, like) {
-    const c = { id: id("c"), ref: row.ref || "", first: row.first, last: row.last, email: row.email, mobile: row.phone, emailOk: !!row.email, lang: /es|span/i.test(g ? g(r, "lang") : "") ? "es" : "en", preparer: ((g && S.users.find((u) => u.first.toLowerCase() === g(r, "preparer").toLowerCase())) || S.users.find((u) => u.role !== "read_only" && u.role !== "owner") || S.users[0]).id, textConsent: "none", consentLog: [], notes: "", tz: g ? zoneOf(g(r, "tz")) : null };
+    const c = { id: id("c"), ref: row.ref || "", first: row.first, last: row.last, email: row.email, mobile: row.phone, emailOk: !!row.email, lang: !LETTERS() && /es|span/i.test(g ? g(r, "lang") : "") ? "es" : "en", preparer: ((g && S.users.find((u) => u.first.toLowerCase() === g(r, "preparer").toLowerCase())) || S.users.find((u) => u.role !== "read_only" && u.role !== "owner") || S.users[0]).id, textConsent: "none", consentLog: [], notes: "", tz: g ? zoneOf(g(r, "tz")) : null };
     if (row.spouse) c.spouseName = row.spouse; c.household = row.household; if (row.returning !== null) c.returning = row.returning;
     if (like) { const o = client(like); if (o) { c.householdId = o.householdId || o.id; o.householdId = o.householdId || o.id; } }
     S.clients.push(c); const e = newEng(c.id); e.importBatch = b.id; listOf(e.id); row.clientId = c.id; row.engId = e.id; row.created = true; return c;
@@ -1156,7 +1167,7 @@
   function noteForPreparer(eid, text) { const e = eng(eid); if (!e) return "No such client"; if (!may()) return "Not allowed"; return addNote(e, text, "firm") ? null : "Write a note first"; }
   /* Other people who hold a client's documents ("Arjun has the 1099-B"). Assigning an item sends it in its own letter to that
      person, with their own link that shows only what they were asked for. Contacts are offered across a household, never assumed. */
-  function addContact2(cid, name, email) { const c = client(cid); if (!c) return "No such client"; if (!may()) return "Not allowed"; const nm = String(name || "").replace(/[<>{}]/g, "").replace(/\s+/g, " ").trim().slice(0, 60), em = String(email || "").trim().toLowerCase(); if (!nm) return "Give the person's name"; if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)) return "Give a working email address"; if (em === c.email) return "That is the client's own address"; c.contacts = c.contacts || []; if (c.contacts.some((x) => x.email === em)) return "That person is already a contact"; c.contacts.push({ id: id("p"), name: nm, email: em, emailOk: true }); audit("client.contact_added", c.first + " " + c.last); return null; }
+  function addContact2(cid, name, email) { const c = client(cid); if (!c) return "No such client"; if (!may()) return "Not allowed"; const nm = String(name || "").replace(/[<>{}]/g, "").replace(/\s+/g, " ").trim().slice(0, 60), em = String(email || "").trim().toLowerCase(); if (!nm) return "Give the person's name"; if (addressStopped(em)) return "That address asked to stop getting emails. Ask for another one"; if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)) return "Give a working email address"; if (em === c.email) return "That is the client's own address"; c.contacts = c.contacts || []; if (c.contacts.some((x) => x.email === em)) return "That person is already a contact"; c.contacts.push({ id: id("p"), name: nm, email: em, emailOk: true }); audit("client.contact_added", c.first + " " + c.last); return null; }
   function assignItem(iid, contactId) {
     const it = S.items.find((x) => x.id === iid), e = it && eng(it.engId), c = e && client(e.clientId); if (!it || !c) return "No such item"; if (!may()) return "Not allowed";
     if (contactId && !(c.contacts || []).some((x) => x.id === contactId && !x.emailOff)) return "Choose one of this client's contacts"; if (!OPEN.includes(it.state) && it.state !== "off") return "Only an item still owed can be assigned";
@@ -1191,6 +1202,8 @@
 
   /* ---------- v2: the email chase (TH-EML, docs/V2.md) ---------- */
   function LETTERS() { return !!(S && S.firm && S.firm.letters === true); }
+  /** Spanish stays off in email-first firms until its wording has had native review (CLAUDE.md, T-31): every letter and page is English there. */
+  function langOf(c) { return !LETTERS() && c && c.lang === "es" ? "es" : "en"; }
   const workDays = () => (Array.isArray(S.firm.workDays) && S.firm.workDays.length ? S.firm.workDays : WORKDAYS_DEFAULT);
   function isWorkDay(d) { return workDays().includes(d.getDay()) && !isHoliday(d) && !(S.firm.closedDays || []).includes(dayKey(d)); }
   const morningOf = (d) => { const x = new Date(d); x.setHours(S.firm.letterHour || LETTER_HOUR, 0, 0, 0); return x; };
@@ -1206,7 +1219,7 @@
   const laterItems = (e, who) => itemsOf(e.id).filter((i) => ["expected", "requested", "partial"].includes(i.state) && heldUntil(i, e) && (holdOf(i, e) || {}).reason === "catalogue_date" && (who === undefined || (i.assignee || null) === (who || null)));
   const laterWhen = (i, e, lang) => { const u = heldUntil(i, e); if (!u) return ""; const d = u.getDate(), mid = d >= 10 && d <= 20, m = MONTHS[u.getMonth()]; return lang === "es" ? "" : (mid ? "usually arrives by mid-" + m : "usually arrives in " + m); };
   /** What the upload page shows for one return, or for one contact asked for some of it: still owed, then coming later. */
-  function uploadList(eid, contactId) { const e = eng(eid); if (!e) return { now: [], later: [] }; const c = client(e.clientId), lang = c.lang === "es" ? "es" : "en", who = contactId || null;
+  function uploadList(eid, contactId) { const e = eng(eid); if (!e) return { now: [], later: [] }; const c = client(e.clientId), lang = langOf(c), who = contactId || null;
     return { now: letterItems(e, who).map((i) => ({ id: i.id, title: itemTitle(i, lang), note: i.fixNote ? i.fixNote[lang === "es" ? 1 : 0] : null })), later: laterItems(e, who).map((i) => ({ id: i.id, title: itemTitle(i, lang), note: "Usually arrives " + laterWhen(i, e, lang).replace(/^usually arrives /, "") + ". Send it when it comes." })) }; }
   // Names only: the form and who issues it. Never a number that could be an identifier, never an amount (TH-NTR-6).
   const safeTitle = (t) => String(t || "").replace(/\$\s?[\d,.]+/g, "").replace(/\d{3}-\d{2}-\d{4}|\d{2}-\d{7}|\d{5,}/g, "").replace(/\s+/g, " ").trim();
@@ -1239,7 +1252,7 @@
   /** One letter to one group: the client, or one contact with their own items (docs/FETCH.md). A contact is written to as the person
       helping with someone else's return: their first letter is always a first letter, and it says whose return it is (QA review). */
   function letterTo(e, c, g, code, k, why, lang) {
-    if (g.who && code !== "L1" && !S.msgs.some((x) => x.engId === e.id && x.contactId === g.who && /^L/.test(x.tpl || ""))) code = "L1";   // a contact's first letter is never "a reminder"
+    if (g.who && code !== "L1" && !S.msgs.some((x) => x.engId === e.id && x.contactId === g.who && /^L/.test(x.tpl || "") && x.status !== "discarded")) code = "L1";   // a contact's first letter is never "a reminder"
       const later = g.later.length ? (g.now.length ? "¶¶These usually arrive later. Send them when they come:¶" : "") + g.later.map((i) => "§- " + itemTitle(i, lang) + " (" + laterWhen(i, e, lang) + ")").join("¶") : "";
       const p = g.who ? c.contacts.find((x) => x.id === g.who) : null, all = g.now.concat(g.later);
       const news = code === "L1" && !g.who && firmRule("ask_news") ? (lang === "es" ? "¶¶¿Algo nuevo este año, como un trabajo nuevo, una casa comprada o vendida, o un bebé? En la misma página puede contarnos." : "¶¶Anything new this year, such as a new job, a home bought or sold, or a new baby? The same page lets you tell us.") : "";
@@ -1247,16 +1260,16 @@
       if (!mm) return null; mm.letterItems = all.map((i) => i.id); mm.stepIdx = k; mm.run = +(e.run || S.now); if (p) { mm.contactId = p.id; mm.why = why + "; to " + p.name; }
       mm.subject = (LETTER_SUBJECT[lang] || LETTER_SUBJECT.en)[all.length === 1 ? 1 : 0].replace("{k}", all.length).replace("{year}", e.year) + (p ? " (" + c.first + " " + c.last + ")" : "");
       g.now.forEach((i) => { if (i.state === "expected") i.state = "requested"; });
-      if (p) { mm.body = mm.body.replace(lang === "es" ? "su declaración de " + e.year : "your " + e.year + " return", lang === "es" ? "la declaración de " + e.year + " de " + c.first : c.first + "'s " + e.year + " tax return").replace(/^(Hi|Hola) ([^,\n]+),\n\n/, (x0) => x0 + (lang === "es" ? "Le escribimos de " + S.firm.sender + ", que prepara los impuestos de " + c.first + " " + c.last + ".\n\n" : "We're " + S.firm.sender + ", and we prepare " + c.first + " " + c.last + "'s taxes.\n\n")); if (mm.base) mm.base = mm.body; }
+      if (p) { mm.body = mm.body.replace(lang === "es" ? "su declaración de " + e.year : "your " + e.year + " return", lang === "es" ? "la declaración de " + e.year + " de " + c.first : c.first + "'s " + e.year + " tax return").replace(/^(Hi|Hola) ([^,:\n]+)[,:]\n\n/, (x0) => x0 + (lang === "es" ? "Le escribimos de " + S.firm.sender + ", que prepara los impuestos de " + c.first + " " + c.last + ".\n\n" : "We're " + S.firm.sender + ", and we prepare " + c.first + " " + c.last + "'s taxes.\n\n")); if (mm.base) mm.base = mm.body; }
       return mm;
   }
   /** A contact's first letter, on its own: assigning an item to them does not send the client another letter (QA review). */
   function contactFirst(e) {
     const cf = e.contactFirst, c = client(e.clientId); if (!cf || !c || !LETTERS() || e.status !== "in_progress") { delete e.contactFirst; return; } if (cf.at > S.now) return;
-    const p = (c.contacts || []).find((x) => x.id === cf.id && !x.emailOff); if (!p || S.msgs.some((x) => x.engId === e.id && x.contactId === p.id && /^L/.test(x.tpl || ""))) { delete e.contactFirst; return; }
+    const p = (c.contacts || []).find((x) => x.id === cf.id && !x.emailOff); if (!p || S.msgs.some((x) => x.engId === e.id && x.contactId === p.id && /^L/.test(x.tpl || "") && x.status !== "discarded")) { delete e.contactFirst; return; }
     const who = senderFor(c); if (!who.ok || sentToday(who.id) >= who.cap) { cf.at = nextMorning(dayAfter(S.now)); return; }
     const g = { who: p.id, now: letterItems(e, p.id), later: laterItems(e, p.id) }; delete e.contactFirst; if (!g.now.length && !g.later.length) return;
-    letterTo(e, c, g, "L1", e.step || 0, "First letter to " + p.name, c.lang === "es" ? "es" : "en");
+    letterTo(e, c, g, "L1", e.step || 0, "First letter to " + p.name, langOf(c));
   }
   function stepLetter(e) {
     const c = client(e.clientId), P = CADENCE_PRESETS[cadenceFor(e).key], days = P.days.concat([P.final]);
@@ -1276,7 +1289,7 @@
     if (sentToday(who.id) >= who.cap) { e.next = nextMorning(dayAfter(S.now)); if (!e.capped) { e.capped = true; hlog(e, "schedule", "Today's letters are at the daily limit, so " + c.first + "'s goes on the next working day", "A mailbox sends at most " + who.cap + " a day, half of what the mail provider allows", "Rules"); } return; }
     if (e.run && e.next && S.now - e.next > 2 * DAY) e.runFresh = true;   // held up for days (a stop, a pause, no mailbox): start the reminders over, do not catch up one a day
     delete e.capped; if (e.runFresh || !e.run) { e.run = new Date(S.now); e.step = 0; delete e.runFresh; }
-    const k = e.step || 0, last = k >= days.length, code = last ? "L3" : e.letters ? "L2" : "L1", lang = c.lang === "es" ? "es" : "en";
+    const k = e.step || 0, last = k >= days.length, code = last ? "L3" : e.letters ? "L2" : "L1", lang = langOf(c);
     const why = code === "L1" ? "Checklist confirmed; the first letter" : last ? "No reply to " + (days.length - 1) + " follow-ups (" + P.label + ")" : "Follow-up " + (k || 1) + " of " + (days.length - 1) + " (" + P.label + ")";
     let m = null;
     for (const g of groups) {
@@ -1293,7 +1306,7 @@
   /** The exact wording of the next letter for one client, for staff to read before it goes (TH-EML-2). It changes nothing and can never be sent from here. The link is shown as words: a client's link is theirs. */
   function letterPreview(eid) {
     const e = eng(eid), c = e && client(e.clientId); if (!e || !c || !LETTERS() || !["in_progress", "not_started"].includes(e.status)) return null;
-    const list = letterItems(e, null), later = laterItems(e, null), lang = c.lang === "es" ? "es" : "en"; if (!list.length && !(later.length && !e.letters)) return null;
+    const list = letterItems(e, null), later = laterItems(e, null), lang = langOf(c); if (!list.length && !(later.length && !e.letters)) return null;
     const P = CADENCE_PRESETS[cadenceFor(e).key], days = P.days.concat([P.final]), k = e.runFresh || !e.run ? 0 : e.step || 0, code = k >= days.length ? "L3" : e.letters ? "L2" : "L1", who = senderFor(c), u = S.users.find((x) => x.id === c.preparer);
     return { code, use: TPL_USE[code], when: e.status === "in_progress" ? e.next || null : null, last: code === "L3", voice: voiceFor(c), from: who.ok ? (who.id === "firm" ? S.firm.email : (u && u.mailbox && u.mailbox.address) || "") : null, fromName: who.ok && who.id !== "firm" && u ? u.name : S.firm.sender,
       subject: (LETTER_SUBJECT[lang] || LETTER_SUBJECT.en)[list.length + later.length === 1 ? 1 : 0].replace("{k}", list.length + later.length).replace("{year}", e.year), items: list.concat(later).map((i) => i.id),
@@ -1637,6 +1650,8 @@
       return review("Other document", cu.length ? "Not a standard form, and it does not clearly match any of the " + cu.length + " custom requests." : "Not one of the forms we check automatically.");
     }
     if (d.conf < S.firm.acceptAt) return review("Low confidence", "Confidence " + d.conf.toFixed(2) + " is under the bar of " + S.firm.acceptAt + ".");
+    // Audit: no year read off the page is not a wrong year. T.verdict calls it "not found", so a person looks rather than the client being told it is for "0".
+    if (!d.year) return review("Low confidence", "No tax year could be read on the page.");
     if (d.year !== expectYear(d.form, e)) {
       d.state = "rejected"; d.findings.push("wrong_year"); d.reasons.push("The form is for " + d.year + ". This return is for " + e.year + ".");
       const it = items.find((i) => i.form === d.form && OPEN.includes(i.state)) || { form: d.form, payer: d.payer };
@@ -1744,18 +1759,18 @@
     sameAddress(c.email, c); audit("email.unsubscribed", c.first + " " + c.last, c.first);
     if (e) { timeline(e, "Unsubscribed from email", c.first); if (!channelFor(c, e) && !["complete", "closed", "not_started", "paused"].includes(e.status)) { setStuck(e, "opted_out");
       // QA review: an older "no reply" item is no longer true. It closes, and the queue says the client can't be reached by email.
-      S.tasks.forEach((t) => { if (t.status === "open" && t.engId === e.id && t.kind === "gone_quiet") { t.status = "decided"; t.decision = "unsubscribed"; t.by = "Tallyhound"; t.decidedAt = new Date(S.now); } }); if (LETTERS()) cantReach(e, c, "unsubscribed");
+      S.tasks.forEach((t) => { if (t.status === "open" && t.engId === e.id && t.kind === "gone_quiet") { t.status = "decided"; t.decision = "unsubscribed"; t.by = "Tallyhound"; t.decidedAt = new Date(S.now); } }); cantReach(e, c, "unsubscribed");
       alertx(e, "high", "opted_out", c.first + " " + c.last + (LETTERS() ? " unsubscribed from email. Call them to collect the rest." : " unsubscribed from email and cannot be texted. Call them to collect the rest."), "eo" + c.id); } }
     return { ok: true };
   }
   /** A new email address for a client, from the Details tab (QA review). Checked, lower-cased; an address that asked to stop anywhere is refused.
       A different address the client gave the firm starts letters again; the same address stays stopped. */
+  function addressStopped(email) { const a = String(email || "").trim().toLowerCase(); if (!a) return false; const stopped = (x) => (x.emailOff && !x.bounced && String(x.email || "").toLowerCase() === a) || (x.stoppedEmails || []).includes(a); return S.clients.some((x) => stopped(x) || (x.contacts || []).some(stopped)); }
   function setEmail(cid, email) {
     const c = client(cid); if (!c) return "No such client"; const a = String(email || "").trim().toLowerCase().slice(0, 254);
     if (a === String(c.email || "").toLowerCase()) return null;
     if (a && !/^[^@\s<>,;]+@[^@\s<>,;]+\.[a-z]{2,}$/.test(a)) return "That email address doesn't look right. Check it and save again";
-    const stopped = (x) => (x.emailOff && String(x.email || "").toLowerCase() === a) || (x.stoppedEmails || []).includes(a);
-    if (a && S.clients.some((x) => stopped(x) || (x.contacts || []).some(stopped))) return "That address asked to stop getting emails. Ask the client for another one";
+    if (a && addressStopped(a)) return "That address asked to stop getting emails. Ask the client for another one";
     const was = c.emailOff; c.email = a; delete c.ekey;
     if (!a) return null;
     c.emailOff = false; c.emailOk = true; delete c.bouncedAt; c.consentLog.push({ at: new Date(S.now), what: "New email address saved by " + (S.user ? S.user.name : "staff") + (was ? " after the old one was unsubscribed" : ""), channel: "email" });
@@ -1784,7 +1799,9 @@
     return "reply";
   }
   /** A letter to a contact came back: nothing more goes to that address, their documents go back to the client, and a person is told. */
-  function contactBounced(cid, pid) { const c = client(cid), p = c && (c.contacts || []).find((x) => x.id === pid), e = c && engOf(cid); if (!p || p.emailOff) return null; const r = stopContact(cid, pid); p.bouncedAt = new Date(S.now); if (e) alertx(e, "medium", "contact_bounced", "A letter to " + p.name + " (for " + c.first + " " + c.last + ") came back. Check the address with " + c.first + ".", "cb" + pid); return r; }
+  function contactBounced(cid, pid) { const c = client(cid), p = c && (c.contacts || []).find((x) => x.id === pid), e = c && engOf(cid); if (!p || p.emailOff) return null;
+    // Review: a bounce stops letters to that address on this return and hands the items back, but it is not an unsubscribe: nothing elsewhere stops and the address can be fixed.
+    p.emailOff = true; p.bounced = true; p.bouncedAt = new Date(S.now); S.items.forEach((i) => { if (e && i.engId === e.id && i.assignee === pid) delete i.assignee; }); if (e) { timeline(e, "A letter to " + p.name + " came back. What they were asked for is asked of " + c.first + " again"); if (e.status === "in_progress" && LETTERS()) letterSoon(e); } const r = { ok: true }; if (e) alertx(e, "medium", "contact_bounced", "A letter to " + p.name + " (for " + c.first + " " + c.last + ") came back. Check the address with " + c.first + ".", "cb" + pid); return r; }
   function contactByEmailKey(key) { for (const c of S.clients) { const p = (c.contacts || []).find((x) => x.ekey === key); if (p) return { c, p }; } return null; }
   /* Reply understanding, second version (TH-RPL, docs/REBRAND.md section 5). Five more things a reply can mean. The model (or, with
      no model, a few plain patterns) says which; code checks every field against what it was given and then acts only through
@@ -2033,12 +2050,13 @@
   }
 
   /** What the upload page says about one document the client just sent: a fixed sentence, never the document, never a figure (TH-UPL-4). Null while it is still being read. */
-  function uploadResult(d, lang) {
+  function uploadResult(d, lang, contactId) {
     const es = lang === "es", e = d.engId ? eng(d.engId) : null, it = d.itemId ? S.items.find((i) => i.id === d.itemId) : null, F = FORMS[d.form] || FORMS.OTHER, what = it ? itemTitle(it, lang) : d.form === "OTHER" ? (es ? "ese documento" : "that document") : formDisplay(d.form) + (d.payer ? (es ? " de " : " from ") + safeTitle(d.payer) : "");
     if (d.state === "accepted") return { ok: true, text: (es ? "Recibido: " : "Got it: ") + what + "." };
     if (d.state === "duplicate") return { ok: true, text: es ? "Ya tenemos ese. No hace falta nada más." : "We already have that one. Nothing more is needed for it." };
     // QA/UX review: when what came is not on the list, say so, and say what is still needed, so a receipt is never taken for the W-2.
-    if ((d.state === "in_review" || d.state === "tray") && !it && e) { const still = letterItems(e, null).map((i) => itemTitle(i, lang)); return { ok: false, text: es ? "Esto no parece uno de los documentos de su lista. " + S.firm.name + " lo va a revisar." + (still.length ? " Todavía necesitamos: " + still.join(", ") + "." : "") : "This doesn't look like one of the documents on your list. " + S.firm.name + " will take a look." + (still.length ? " We still need: " + still.join(", ") + "." : "") }; }
+    const offList = !it && !d.matchItem && S.tasks.some((t) => t.docId === d.id && ["Not on the checklist", "Other document"].includes(t.reason));
+    if ((d.state === "in_review" || d.state === "tray") && offList && e) { const still = letterItems(e, contactId || null).map((i) => itemTitle(i, lang)); return { ok: false, text: es ? "Esto no parece uno de los documentos de su lista. " + S.firm.name + " lo va a revisar." + (still.length ? " Todavía necesitamos: " + still.join(", ") + "." : "") : "This doesn't look like one of the documents on your list. " + S.firm.name + " will take a look." + (still.length ? " We still need: " + still.join(", ") + "." : "") }; }
     if (d.state === "in_review" || d.state === "tray") return { ok: true, text: es ? "Recibido. " + S.firm.name + " lo va a revisar." : "Got it. " + S.firm.name + " will take a look at this one." };
     if (d.state === "incomplete") { const t = missText((it && it.missing) || [], es ? "es" : "en", d.form); return { ok: false, text: es ? "Recibimos su " + what + ", pero " + t.missing + ". Envíe " + t.fix + "." : "We got your " + what + ", but " + t.missing + ". Please send " + t.fix + "." }; }
     if (d.state === "rejected" && (d.findings || []).includes("wrong_year")) return { ok: false, text: es ? "Ese es de " + d.year + ". Necesitamos el de " + (e ? e.year : "") + "." : "That one is for " + d.year + ". We need the " + (e ? e.year : "") + " version." + (usualIssue(d.form, "en") ? " " + usualIssue(d.form, "en") : "") };
@@ -2541,6 +2559,7 @@
   }
   function manual(eid, body, quiet, via) {
     if (!access().ok) return access().reason;
+    const e0 = eng(eid); if (e0 && LETTERS() && e0.status === "off_season") return "This client is set aside for this season. Bring them back first"; if (e0 && LETTERS() && !e0.confirmed) return "Approve the fetch list before writing to this client";
     const e = eng(eid), c = client(e.clientId), canText = c.textConsent === "given" && c.mobile && !c.mobileBad && S.firm.senderStatus === "approved", canEmail = !!(c.email && c.emailOk);
     if (via === "text" && !canText) return c.first + " has not agreed to texts"; if (via === "email" && !canEmail) return "No working email address for " + c.first;
     const ch = via === "text" || via === "email" ? via : channelFor(c, e) || "email";
@@ -2673,7 +2692,7 @@
     const head = rows.shift() || [];
     /* Tax software exports carry far more than Tallyhound needs. Columns that hold an SSN, a date of birth, bank details,
        income or fees are marked sensitive: they are never offered for import and never leave the import screen. */
-    const SENS = /\b(ssn|ss#|social|itin|tin|ein|fein|dob|d o b|birth|birthday|birthdate|born|routing|bank|acct|account|password|pin|agi|income|refund|balance|fee|invoice|wage|dependent)\b|tax\s*id|taxpayer\s*(id|no|num)|tax\s*payer\s*id|tax\s*(no|num)/i, ssnLike = /^\d{3}-?\d{2}-?\d{4}$/, dateLike = /^(0?[1-9]|1[0-2])[\/-](0?[1-9]|[12]\d|3[01])[\/-](19|20)\d\d$/;
+    const SENS = /\b(ssn|ss#|social|itin|tin|ein|fein|dob|d o b|birth|birthday|birthdate|born|routing|bank|acct|account|password|pin|agi|income|refund|balance|fee|invoice|wage|dependent)\b|tax\s*id\b|taxpayer\s*(id|no|num)|tax\s*payer\s*id|\btax\s*(no\b|num(ber)?\b)/i, ssnLike = /^\d{3}-?\d{2}-?\d{4}$/, dateLike = /^(0?[1-9]|1[0-2])[\/-](0?[1-9]|[12]\d|3[01])[\/-](19|20)\d\d$/;
     const sensitive = head.map((h, i) => { const hd = String(h).replace(/[_.]/g, " "); if (SENS.test(hd)) return true; const vals = rows.slice(0, 25).map((r) => r[i] || "").filter(Boolean); if (!vals.length) return false;
       // A dashed 3-2-4 number is an SSN whatever the header says (QA review: "Tax ID"). Nine bare digits might be a zip+4 or an ID, so those still need a neutral header.
       if (vals.filter((v) => /^\d{3}-\d{2}-\d{4}$/.test(v.trim())).length / vals.length > 0.4) return true;
@@ -2717,11 +2736,11 @@
       let why = null;
       // The same client ID as an existing client means "update", so a fresh export can be imported again without duplicates.
       const same = ref && S.clients.find((c) => c.ref === ref);
-      if (same) { let ch = 0; if (email && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) && email !== same.email && !S.clients.some((c) => c !== same && c.email === email)) { same.email = email; same.emailOk = true; ch++; } if (mob.length === 10 && mob !== same.mobile && !S.clients.some((c) => c !== same && c.mobile === mob)) { same.mobile = mob; if (same.textConsent === "given") { same.textConsent = "none"; same.consentLog.push({ at: new Date(S.now), event: "Mobile number changed by import. Consent must be given again." }); } ch++; } if (ch) out.updated++; else out.same = (out.same || 0) + 1; return; }
-      if (!first || (!last && !entity)) why = "Name missing"; else if (!email && !mob) why = "Needs an email or a mobile number"; else if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) why = "Email is not valid"; else if (mob && mob.length !== 10) why = "Mobile must have 10 digits";
+      if (same) { let ch = 0; if (email && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) && email !== same.email && !addressStopped(email) && !S.clients.some((c) => c !== same && c.email === email)) { same.email = email; same.emailOk = true; ch++; } if (mob.length === 10 && mob !== same.mobile && !S.clients.some((c) => c !== same && c.mobile === mob)) { same.mobile = mob; if (same.textConsent === "given") { same.textConsent = "none"; same.consentLog.push({ at: new Date(S.now), event: "Mobile number changed by import. Consent must be given again." }); } ch++; } if (ch) out.updated++; else out.same = (out.same || 0) + 1; return; }
+      if (!first || (!last && !entity)) why = "Name missing"; else if (!email && !mob) why = "Needs an email or a mobile number"; else if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) why = "Email is not valid"; else if (email && addressStopped(email)) why = "This address asked to stop getting emails"; else if (mob && mob.length !== 10) why = "Mobile must have 10 digits";
       else { const dup = S.clients.find((c) => (email && c.email === email) || (mob && c.mobile === mob)); if (dup) why = dup.first.toLowerCase() === first.toLowerCase() && dup.last.toLowerCase() === last.toLowerCase() ? "Duplicate of an existing client" : ""; if (dup && !why) out.shared = (out.shared || 0) + 1; }   // a household can share a phone or an email: replies are matched to the right person by the name on the document
       if (why) { out.rejects.push({ row: n + 2, why, data: shown(r) }); return; }
-      const c = { id: id("c"), ref: ref || "", first, last, email, mobile: mob, emailOk: true, lang: /es|span/i.test(g("lang")) ? "es" : "en", preparer: (S.users.find((u) => u.first.toLowerCase() === g("preparer").toLowerCase()) || S.users[1] || S.users[0]).id, textConsent: "none", consentLog: [], notes: "", tz: zoneOf(g("tz")) };
+      const c = { id: id("c"), ref: ref || "", first, last, email, mobile: mob, emailOk: true, lang: !LETTERS() && /es|span/i.test(g("lang")) ? "es" : "en", preparer: (S.users.find((u) => u.first.toLowerCase() === g("preparer").toLowerCase()) || S.users[1] || S.users[0]).id, textConsent: "none", consentLog: [], notes: "", tz: zoneOf(g("tz")) };
       S.clients.push(c); if (entity) c.entity = entity; const e = newEng(c.id, rtype), want = listForms(g("docs")), byType = RETURNS[e.type] && RETURNS[e.type].items; (want.length ? want : byType || (S.firm.defaultItems || ["W2", "1098"])).forEach((f) => S.items.push({ id: id("i"), engId: e.id, form: f, payer: null, state: "expected", source: want.length ? "import" : "template" })); if (want.length) out.withLists = (out.withLists || 0) + 1; out.ok++;
     });
     audit("import", out.ok + " clients imported, " + out.updated + " updated, " + out.rejects.length + " rejected" + (out.skippedColumns.length ? ". Never imported: " + out.skippedColumns.join(", ") : "")); return out;
@@ -3101,7 +3120,7 @@
     if (e.status === "complete" && open) { e.status = "in_progress"; e.completedAt = null; e.step = 0; if (!e.next) e.next = nextAllowed(S.now); timeline(e, "Reopened: a document is outstanding again"); }
     else if (["in_progress", "stuck"].includes(e.status) && !open && any) { if (checkComplete(e)) finished(e); }
   }
-  window.TH = { setEmail, contactReply, contactBounced, contactByAddress, importBegin, importMap, importDecide, importRecord, importPlace, importBuild, importApprove, importView, importsOpen, IMPORT_FIELDS, IMPORT_MAX_ROWS, stopContact, contactByEmailKey, cleanText, cleanFinding, attachRecord, confirmRecord, dropRecord, uploadList, laterItems, contactLink, listOf, buildList, sortList, tickItem, setIssuer, addCatalogItem, itemNeeded, rulePrecision, RULE_TEXT, approveList, approveMany, approveReady, setSeason, noteForPreparer, addNote, addContact2, assignItem, NEWS, clientNews, SOURCES, ONE_TIME, CATALOG, CATALOG_GROUPS, CATALOG_SEASON, RULES_VERSION, catalog, askPhrase, setCatalog, FIRM_RULES, firmRule, setFirmRule, payerShown, setAlias, aliasKey, pilotMeasures, PILOT, letterPreview, workDays, WORKDAYS_DEFAULT, LETTER_HOUR, attachmentWaiting, emailBounced, mirrorWant, MIRROR_STATUS, dayKey, sentToday, restartRun, letterSoon, inboundReply, portalLater, uploadResult, agreement, setConfirmAll, CONFIRM_MIN_DOCS, CONFIRM_MIN_AGREE, LETTERS, isWorkDay, nextMorning, addWorkDays, setWorkDays, letterItems, itemTitle, senderFor, setMailbox, setMailCap, setClientSendMode, letterCheck, linkFind, linkState, rotateLink, revokeLink, seasonLink, MAIL_CAP, LETTER, released, panelOf, PANEL, traceOf, TRACE_STEPS, keepTrace, activity, LIFE_SUGGEST, suggestFor, dumpOne, setDuty, cantReach, BARK_TARGETS, BARK_DEFAULT, CALL_OUTCOMES, setHold, askNow, holdOf, heldUntil, releaseOf, usualIssue, USUAL, formDisplay, filedName, SEND_HOUR_MIN_REPLIES, bestHour, SLOW_ITEM_ASKS, memoryWrite, memoryOf, clearMemory, setMemory, keepRemoved, confirmRemoved, addTask, BARK_KINDS, BARK_BATCH_MIN, BARK_SETTLE_MIN, REVIEW_OVERDUE_HOURS, barkRoute, barkDue, barkHeld, barkRead, barkWords, setMyBarks, setBarkRules, setStaffHours, staffHours, V2, WAIVE_REASONS, LASTING, CHANGE_WORDS, LATER_MAX_DAYS, ALREADY_SENT_LOOKBACK_DAYS, replyV2, setSpouse, VOICES, VOICE_TPL, VOICE_FIXED, voiceFor, setVoice, setClientVoice, setSignOff, previewVoice, verified, CADENCE_PRESETS, gapsOf, cadenceFor, setIntensity, setClientIntensity, undiscard, setClosedDays, startMany, deletionEvidence, setCallOk, plans, quoteFor, areaZone, zoneFor, addContact, removeContact, planEnded, setLine, isLandline, RETURNS, returnType, registerSender, markHeadsUp, masterFirst, setVerified, recordConsent, listForms, FIRMCHECK, scrub, retain, setRetain, retentionSweep, deleteDocsNow, dataMap, strip, hasContent, RETAIN_DEFAULT, RETAIN_LIMIT, skipQuestions, CHECKIN_WAIT_DAYS, segs, meter, usage, canRead, pauseLeft, pauseUsed, trialRoom, TRIAL_CLIENTS, TRIAL_DOCS, PAUSE_MAX_DAYS, FAIR, RATES, inboundUnusable, PLANS, TRIAL_DAYS, billing, access, planFor, choosePlan, pauseSeason, resumeNow, staffDoc, inboundBundle, topicsIn, setCustomEs, needsSpanish, rollForward, rollSeason, history, setupTime, bestCustom, customSuggest, PAYERQ, CHECKQ, checkinPrefill, sendCheckin, checkinPlan, checkinDone, applyCheckin, setZone, zoneOf, tzOff, allowedC, ZONES, ZNAME, addFromPrior, templates, saveTemplate, removeTemplate, applyTemplate, addClient, verdict, pipeline, CHECK_TPL,
+  window.TH = { addressStopped, langOf, setEmail, contactReply, contactBounced, contactByAddress, importBegin, importMap, importDecide, importRecord, importPlace, importBuild, importApprove, importView, importsOpen, IMPORT_FIELDS, IMPORT_MAX_ROWS, stopContact, contactByEmailKey, cleanText, cleanFinding, attachRecord, confirmRecord, dropRecord, uploadList, laterItems, contactLink, listOf, buildList, sortList, tickItem, setIssuer, addCatalogItem, itemNeeded, rulePrecision, RULE_TEXT, approveList, approveMany, approveReady, setSeason, noteForPreparer, addNote, addContact2, assignItem, NEWS, clientNews, SOURCES, ONE_TIME, CATALOG, CATALOG_GROUPS, CATALOG_SEASON, RULES_VERSION, catalog, askPhrase, setCatalog, FIRM_RULES, firmRule, setFirmRule, payerShown, setAlias, aliasKey, pilotMeasures, PILOT, letterPreview, workDays, WORKDAYS_DEFAULT, LETTER_HOUR, attachmentWaiting, emailBounced, mirrorWant, MIRROR_STATUS, dayKey, sentToday, restartRun, letterSoon, inboundReply, portalLater, uploadResult, agreement, setConfirmAll, CONFIRM_MIN_DOCS, CONFIRM_MIN_AGREE, LETTERS, isWorkDay, nextMorning, addWorkDays, setWorkDays, letterItems, itemTitle, senderFor, setMailbox, setMailCap, setClientSendMode, letterCheck, linkFind, linkState, rotateLink, revokeLink, seasonLink, MAIL_CAP, LETTER, released, panelOf, PANEL, traceOf, TRACE_STEPS, keepTrace, activity, LIFE_SUGGEST, suggestFor, dumpOne, setDuty, cantReach, BARK_TARGETS, BARK_DEFAULT, CALL_OUTCOMES, setHold, askNow, holdOf, heldUntil, releaseOf, usualIssue, USUAL, formDisplay, filedName, SEND_HOUR_MIN_REPLIES, bestHour, SLOW_ITEM_ASKS, memoryWrite, memoryOf, clearMemory, setMemory, keepRemoved, confirmRemoved, addTask, BARK_KINDS, BARK_BATCH_MIN, BARK_SETTLE_MIN, REVIEW_OVERDUE_HOURS, barkRoute, barkDue, barkHeld, barkRead, barkWords, setMyBarks, setBarkRules, setStaffHours, staffHours, V2, WAIVE_REASONS, LASTING, CHANGE_WORDS, LATER_MAX_DAYS, ALREADY_SENT_LOOKBACK_DAYS, replyV2, setSpouse, VOICES, VOICE_TPL, VOICE_FIXED, voiceFor, setVoice, setClientVoice, setSignOff, previewVoice, verified, CADENCE_PRESETS, gapsOf, cadenceFor, setIntensity, setClientIntensity, undiscard, setClosedDays, startMany, deletionEvidence, setCallOk, plans, quoteFor, areaZone, zoneFor, addContact, removeContact, planEnded, setLine, isLandline, RETURNS, returnType, registerSender, markHeadsUp, masterFirst, setVerified, recordConsent, listForms, FIRMCHECK, scrub, retain, setRetain, retentionSweep, deleteDocsNow, dataMap, strip, hasContent, RETAIN_DEFAULT, RETAIN_LIMIT, skipQuestions, CHECKIN_WAIT_DAYS, segs, meter, usage, canRead, pauseLeft, pauseUsed, trialRoom, TRIAL_CLIENTS, TRIAL_DOCS, PAUSE_MAX_DAYS, FAIR, RATES, inboundUnusable, PLANS, TRIAL_DAYS, billing, access, planFor, choosePlan, pauseSeason, resumeNow, staffDoc, inboundBundle, topicsIn, setCustomEs, needsSpanish, rollForward, rollSeason, history, setupTime, bestCustom, customSuggest, PAYERQ, CHECKQ, checkinPrefill, sendCheckin, checkinPlan, checkinDone, applyCheckin, setZone, zoneOf, tzOff, allowedC, ZONES, ZNAME, addFromPrior, templates, saveTemplate, removeTemplate, applyTemplate, addClient, verdict, pipeline, CHECK_TPL,
     dump, load, blank, setNow, setUser, linkFor, linkLive, LINK_DAYS, consentFromPage, declineTexts, stopEmail, unsubscribeLink, CONSENT_WORDING,
     get S() { return S; }, FORMS, TPL, TPL_USE, QUESTIONS, STUCK, DAY, HOUR, MIN,
     client, eng, engOf, itemsOf, openItems, progress, fill, outputCheck, channelFor, allowed, nextAllowed, live, nextItem,

@@ -64,8 +64,13 @@ function fromSes(receipt, parsed) {
     auth: { spf: v("spfVerdict"), dkim: v("dkimVerdict"), dmarc: v("dmarcVerdict") === "gray" ? "none" : v("dmarcVerdict"), dkimDomain: hdr.dkimDomain, spfDomain: hdr.spfDomain } });
 }
 // Postmark inbound webhook JSON.
-function fromPostmark(j) {
-  const headers = {}; (j.Headers || []).forEach((h) => { const k = String(h.Name).toLowerCase(); if (!(k in headers)) headers[k] = h.Value; });
+// opt.authserv: the authserv-ids of OUR receiving servers (TH_INBOUND_AUTHSERV). With it, only an Authentication-Results header that one of
+// them wrote counts, wherever it sits; with it set but empty, none does and the mail is untrusted (it waits for a person). A sender can
+// write their own Authentication-Results header, so the first one is not proof of anything (red team). Without opt, the first header counts
+// (the adapter's original behaviour, kept for callers that pass already-trusted headers).
+function fromPostmark(j, opt) {
+  const headers = {}; (j.Headers || []).forEach((h) => { const k = String(h.Name).toLowerCase(); if (k === "authentication-results" && opt && Array.isArray(opt.authserv)) return; if (!(k in headers)) headers[k] = h.Value; });
+  if (opt && Array.isArray(opt.authserv)) { const ours = opt.authserv.map((x) => String(x).trim().toLowerCase()).filter(Boolean), h = (j.Headers || []).find((x) => String(x.Name).toLowerCase() === "authentication-results" && ours.includes(String(x.Value || "").split(";")[0].trim().toLowerCase())); if (h) headers["authentication-results"] = h.Value; }
   return toPipeline({ messageId: j.MessageID, to: j.OriginalRecipient || j.To, from: j.From, subject: j.Subject, text: j.StrippedTextReply && !/^\s*(fwd?|fw):/i.test(j.Subject || "") ? j.StrippedTextReply : j.TextBody, headers,
     attachments: (j.Attachments || []).map((a) => ({ bytes: Buffer.from(a.Content || "", "base64"), contentType: a.ContentType, name: a.Name, inline: !!a.ContentID })) });
 }

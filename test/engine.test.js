@@ -800,3 +800,59 @@ test("a hold that ends after the client has gone quiet sends nothing by itself; 
   assert.equal(T.released(other, e), true); const t = T.S.tasks.find((x) => x.kind === "gone_quiet" && x.engId === e.id && x.status === "open");
   assert.equal(T.decideTask(t.id, "restart", null), null); T.advance(2 * T.DAY); assert.equal(asked(other).length, 1, "restarting did not ask for the document that came off hold"); assert.equal(out(T, e).filter((m) => +m.at > +d)[0].itemId, other.id);
 });
+
+// Red team, audit and second review (November 30, 2026). An email-first firm built like test/fetch.test.js.
+const { createEngine } = require("../packages/engine");
+function letters(o) {
+  const T = createEngine();
+  T.blank(Object.assign({ letters: true, plan: "Practice", name: "Maple & Pine Tax Co.", email: "docs@mapleandpine.example", mode: "autopilot", confirmAll: false, now: new Date(2027, 0, 25, 10, 5), users: [{ id: "u1", first: "Dana", name: "Dana Whitfield", role: "owner", email: "dana@mapleandpine.example" }, { id: "u2", first: "Alex", name: "Alex Reyes", role: "staff", email: "alex@mapleandpine.example" }] }, o || {}));
+  T.S.firm.linkBase = "send.tallyhound.example"; T.S.firm.slug = "maple"; T.setUser("u1");
+  const b = T.importBegin("c.csv", "First,Last,Email,Language,Returning\nMaria,Garcia,maria@x.example,Spanish,yes"); T.importMap(b.id); const c = T.S.clients[0], e = T.engOf(c.id);
+  T.attachRecord(e.id, { file: "org.pdf", kind: "organizer", status: "read", findings: [{ kind: "payer", src: "organizer", form: "W2", payer: "Midtown Transit" }, { kind: "payer", src: "organizer", form: "1099INT", payer: "First Farmers Bank" }] }); T.buildList(e.id);
+  return { T, c, e, items: () => T.S.items.filter((i) => i.engId === e.id && i.state !== "removed") };
+}
+test("audit: Spanish stays off in an email-first firm: a Language column is ignored and every letter is English", () => {
+  const { T, c, e } = letters(); assert.equal(c.lang, "en"); c.lang = "es"; T.approveList(e.id); T.advance(T.MIN);
+  assert.match(T.S.msgs.find((m) => m.tpl === "L1").body, /^Hi Maria,/); assert.equal(T.langOf(c), "en");
+});
+test("red team: scrub catches bare nine digits, spaced and unicode-dash SSNs and dates of birth, and leaves phones, years and amounts", () => {
+  const { T } = letters(); const s = (t) => T.scrub(t).text;
+  assert.equal(s("my number is 219099999"), "my number is [number removed]"); assert.equal(s("SSN: 219–09–9997"), "SSN: [SSN removed]"); assert.equal(s("SSN: 123 - 45 - 6789"), "SSN: [SSN removed]");
+  assert.equal(s("born 03/14/1961"), "born [date of birth removed]"); assert.equal(s("DOB: March 14, 1961"), "DOB: [date of birth removed]");
+  for (const ok of ["Call 615 555 0100", "W-2 for 2025", "zip 37201-1234", "Interest $412.00", "Wages 52,310.00"]) assert.equal(s(ok), ok);
+});
+test("red team: an address that unsubscribed cannot come back as a contact or through an import", () => {
+  const { T, c } = letters(); T.stopEmail(c.id, "link");
+  const b = T.importBegin("d.csv", "First,Last,Email\nBob,Lee,bob@x.example\nNew,Person,maria@x.example"); const v = T.importMap(b.id); const bob = T.S.clients.find((x) => x.first === "Bob");
+  assert.match(T.addContact2(bob.id, "Maria Garcia", "maria@x.example"), /asked to stop/); assert.equal(v.rows[1].status, "no_email"); assert.match(v.rows[1].why, /asked to stop/); assert.equal(T.S.clients.find((x) => x.first === "New").email, "");
+});
+test("red team: a staff message never goes to a client whose list is not approved or who is set aside", () => {
+  const { T, e } = letters(); assert.match(T.manual(e.id, "Hello there", false, "email"), /Approve the fetch list/);
+  T.setSeason(e.id, true); assert.match(T.manual(e.id, "Hello there", false, "email"), /set aside/);
+});
+test("audit: a document with no year read on it goes to a person, never 'wrong year (0)'", () => {
+  const { T, c, e } = letters(); T.approveList(e.id); T.advance(T.MIN); const d = T.inboundDoc(c.id, { form: "W2", year: 0, payer: "Midtown Transit" }, "email");
+  assert.equal(d.state, "in_review"); assert.ok(!T.S.msgs.some((m) => m.tpl === "M7"));
+});
+test("audit: findings drop whole dollar amounts and keep a form number next to a year", () => {
+  const { T } = letters(); assert.equal(T.cleanText("Wages $ 52 000"), "Wages"); assert.equal(T.cleanText("Acme $USD 900"), "Acme"); assert.equal(T.cleanText("1098 2025 Hillcrest Mortgage"), "1098 2025 Hillcrest Mortgage"); assert.equal(T.cleanText("Acme 123 45 6789"), "Acme");
+});
+test("review: a bracket in a name does not break a reply, and the warm voice is not signed twice", () => {
+  const { T, c, e } = letters(); c.first = "Ann (Annie"; T.approveList(e.id); T.advance(T.MIN);
+  assert.doesNotThrow(() => T.inboundReply(c.id, "Can I deduct my home office?", null, "maria@x.example"));
+  c.first = "Maria"; c.voice = "warm"; const t = T.fill("M13", c, e, { voice: "warm" }); assert.equal((t.match(/Thank you,/g) || []).length <= 1 || !/Dana\s*\n\nThank you,/.test(t), true); assert.ok(!/No rush, Maria/.test(T.fill("M19", c, e, { voice: "warm" })));
+});
+test("review: a contact's draft never replaces the client's waiting draft; a contact's bounce is not an unsubscribe", () => {
+  const { T, c, e, items } = letters({ mode: "copilot" }); T.approveList(e.id); T.advance(T.MIN);
+  const mine = T.S.msgs.find((m) => m.status === "approval" && !m.contactId); assert.ok(mine);
+  T.addContact2(c.id, "Luis Garcia", "luis@x.example"); const p = c.contacts[0]; T.assignItem(items().find((i) => i.form === "1099INT").id, p.id); T.advance(T.DAY);
+  assert.equal(mine.status, "approval", "the client's draft was thrown away"); assert.ok(T.S.msgs.some((m) => m.contactId === p.id));
+  T.contactBounced(c.id, p.id); assert.equal(p.emailOff, true); assert.equal(T.addressStopped("luis@x.example"), false); assert.ok(!T.S.alerts.some((a) => a.kind === "contact_stop"));
+});
+test("review: 'not on your list' is said only when it is not on the list, and a contact sees only their own items", () => {
+  const { T, c, e, items } = letters(); T.approveList(e.id); T.advance(T.MIN);
+  const low = T.inboundDoc(c.id, { form: "W2", year: 2026, payer: "Midtown Transit", conf: 0.3 }, "upload"); assert.ok(!/doesn't look like/.test((T.uploadResult(low, "en") || {}).text || ""));
+  T.addContact2(c.id, "Luis Garcia", "luis@x.example"); const p = c.contacts[0]; T.assignItem(items().find((i) => i.form === "1099INT").id, p.id);
+  const other = T.inboundDoc(c.id, { form: "OTHER", year: 2026, payer: "", is_tax_document: false }, "upload"); const r = T.uploadResult(other, "en", p.id);
+  assert.match(r.text, /We still need: 1099-INT from First Farmers Bank\.$/); assert.ok(!/W-2/.test(r.text));
+});
