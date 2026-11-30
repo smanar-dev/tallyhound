@@ -15,7 +15,9 @@
 //   send: "letters"   Neeter sends Tallyhound's letter when asked (the design).
 //   send: "due_date"  Neeter can only send its own follow-up the morning before a task's due date. The letter is not sent by us;
 //                     the project's due date is set to tomorrow and Neeter's own wording goes. A stopgap for the pilot only.
-//   Replies: pushed to POST /hooks/neeter, or fetched with listEvents when Neeter cannot call us (the worker's layerPoll).
+//   Replies: pushed to POST /hooks/neeter, or fetched with listEvents when Neeter cannot call us (the worker's layerPoll), or,
+//   when Neeter cannot hand us replies at all (replyTo), each letter carries a Reply-To of the firm's own Tallyhound address and
+//   the client's reply comes straight to us, with Neeter reading nothing.
 // The paths and fields below must match docs/neeter/contract.json; apps/server/test/neeter.test.ts checks that they do.
 //
 // Neeter's answer of November 2026 (docs/neeter/ANSWERS.md): it will offer no REST interface. Everything goes through an agent it builds
@@ -28,9 +30,9 @@ import { LayerError, type LayerEvent, type LayerProject, type MailLayer, type Ta
 
 export const KEY_DAYS = 90;
 export interface KeyStore { get(firmId: string): Promise<{ key: string; issuedAt: Date } | null>; put(firmId: string, key: string, issuedAt: Date): Promise<void> }
-export interface NeeterDeps { baseUrl: string; partnerKey: string; keys: KeyStore; clock: () => Date; fetch?: typeof fetch; log?: (event: string, ...ids: unknown[]) => void; timeoutMs?: number; send?: "letters" | "due_date"; trace?: boolean; transport?: "rest" | "a2a" }
+export interface NeeterDeps { baseUrl: string; partnerKey: string; keys: KeyStore; clock: () => Date; fetch?: typeof fetch; log?: (event: string, ...ids: unknown[]) => void; timeoutMs?: number; send?: "letters" | "due_date"; trace?: boolean; transport?: "rest" | "a2a"; tokens?: "access" | "refresh"; replyTo?: boolean }
 /** The contract's name for each call (its operationId), which is the skill asked of the agent when the transport is A2A. */
-export const OPS: Record<string, string> = { "GET /v1/partner": "whoAmI", "POST /v1/keys": "makeFirmKey", "POST /v1/keys/{id}": "revokeFirmKey", "POST /v1/assistants": "provision", "DELETE /v1/assistants/{id}": "remove",
+export const OPS: Record<string, string> = { "GET /v1/partner": "whoAmI", "POST /v1/keys": "makeFirmKey", "POST /v1/keys/{id}": "revokeFirmKey", "POST /v1/assistants": "provision", "DELETE /v1/assistants/{id}": "remove", "PUT /v1/assistants/{id}/token": "setToken",
   "POST /v1/assistants/{id}/projects": "createProject", "PUT /v1/assistants/{id}/projects/{id}": "updateProject", "PATCH /v1/assistants/{id}/projects/{id}": "setDueDate", "GET /v1/assistants/{id}/projects/{id}": "getProject",
   "DELETE /v1/assistants/{id}/projects/{id}": "forgetProject", "POST /v1/assistants/{id}/projects/{id}/tasks": "createTask", "PUT /v1/assistants/{id}/projects/{id}/tasks/{id}": "updateTask",
   "POST /v1/assistants/{id}/projects/{id}/letters": "sendLetter", "GET /v1/assistants/{id}/events": "listEvents" };
@@ -83,14 +85,16 @@ export function neeter(d: NeeterDeps): MailLayer & { rotateKey(firmId: string): 
   return {
     async rotateKey(firmId) { const k = await d.keys.get(firmId); await mint(firmId, k ? k.key : undefined); },
     async keyAge(firmId) { const k = await d.keys.get(firmId); return k ? Math.floor((d.clock().getTime() - k.issuedAt.getTime()) / 86400000) : null; },
-    async provision(a) { const j = await call(a.firmId, "POST", "/v1/assistants", { external_id: a.userId, provider: a.provider, address: a.address, refresh_token: a.refreshToken, scopes: a.scopes, white_label: true, signature: false, auto_send: true }, "assistant:" + a.firmId + ":" + a.userId + ":" + a.address); const id = String(j.id || ""); if (!id) throw new LayerError("refused", "The email service made no assistant"); return { assistantId: id }; },
+    async provision(a) { const j = await call(a.firmId, "POST", "/v1/assistants", { external_id: a.userId, provider: a.provider, address: a.address, ...(d.tokens === "refresh" ? { refresh_token: a.refreshToken } : { access_token: a.accessToken || "", access_token_expires_at: a.accessExpiresAt || null }), scopes: a.scopes, white_label: true, signature: false, auto_send: true }, "assistant:" + a.firmId + ":" + a.userId + ":" + a.address); const id = String(j.id || ""); if (!id) throw new LayerError("refused", "The email service made no assistant"); return { assistantId: id }; },
     async remove(a) { await call(a.firmId, "DELETE", A(a.assistantId)); },
+    // tokens "access" (the default, and what Neeter asked for): the layer holds only a short-lived token, renewed by us. "refresh" hands over the long-lived one and needs no renewing.
+    ...(d.tokens === "refresh" ? {} : { async setToken(a: { firmId: string; assistantId: string; accessToken: string; expiresAt: string }) { await call(a.firmId, "PUT", A(a.assistantId) + "/token", { access_token: a.accessToken, expires_at: a.expiresAt }); } }),
     async upsertProject(a) { const j = await call(a.firmId, a.remoteId ? "PUT" : "POST", a.remoteId ? P(a.assistantId, a.remoteId) : A(a.assistantId) + "/projects", { external_id: a.key.split(":")[0], name: a.name, contact_email: a.email, closed: a.closed, due_date: a.due }, a.key); return { id: String(j.id || a.remoteId || "") }; },
     async upsertTask(a) { const path = P(a.assistantId, a.projectId) + "/tasks" + (a.remoteId ? "/" + encodeURIComponent(a.remoteId) : ""), j = await call(a.firmId, a.remoteId ? "PUT" : "POST", path, { external_id: a.key.split(":")[0], title: a.title, owed_by: "client", status: a.status, note: a.note }, a.key); return { id: String(j.id || a.remoteId || "") }; },
     async forgetProject(a) { await call(a.firmId, "DELETE", P(a.assistantId, a.projectId), undefined, a.key); },
     async sendLetter(a) {
       if (d.send === "due_date") { const due = new Date(d.clock().getTime() + 86400000).toISOString().slice(0, 10); await call(a.firmId, "PATCH", P(a.assistantId, a.projectId), { due_date: due }, a.key + ":due"); return { id: "due:" + a.key, thread: a.thread || "" }; }
-      const j = await call(a.firmId, "POST", P(a.assistantId, a.projectId) + "/letters", { to: a.to, subject: a.subject, body: a.body, thread_id: a.thread || null, list_unsubscribe: a.unsubscribe || null, send_now: true, add_signature: false }, a.key); return { id: String(j.id || ""), thread: String(j.thread_id || a.thread || "") }; },
+      const j = await call(a.firmId, "POST", P(a.assistantId, a.projectId) + "/letters", { to: a.to, subject: a.subject, body: a.body, thread_id: a.thread || null, list_unsubscribe: a.unsubscribe || null, send_now: true, add_signature: false, ...(d.replyTo && a.replyTo ? { reply_to: a.replyTo } : {}) }, a.key); return { id: String(j.id || ""), thread: String(j.thread_id || a.thread || "") }; },
     async listEvents(a) { const j = await call(a.firmId, "GET", A(a.assistantId) + "/events" + (a.cursor ? "?cursor=" + encodeURIComponent(a.cursor) : "")), list = (Array.isArray(j.events) ? j.events : []) as LayerEvent[]; return { events: list.map((x) => ({ ...x, assistant_id: x.assistant_id || a.assistantId })), cursor: j.cursor == null ? a.cursor : String(j.cursor) }; },
     async whoAmI() { const j = await raw(d.partnerKey, "GET", "/v1/partner"); return String(j.name || j.id || "an account with no name"); },
     async maintain(firmId) { const k = await d.keys.get(firmId); if (k && d.clock().getTime() - k.issuedAt.getTime() >= KEY_DAYS * 86400000) await mint(firmId, k.key); },

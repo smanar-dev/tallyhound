@@ -142,7 +142,7 @@ function createApp({ store, sms, email, ai, clock, log, files, voice, cut, layer
       try { if (j.channel === "voice" && !voice) throw new Error("Calls are not connected");
         // A letter of an email-first firm goes through the mail layer, from the preparer's own mailbox. The message id is the key the
         // layer must honour (TH-NTR-3), so trying again after an outage can never send it twice.
-        if (j.layer) { const pid = proj.get(j.engId) || j.projectId; if (!pid) throw Object.assign(new Error("The email service is not ready for this client yet"), { code: "unreachable" }); const r = await layer.sendLetter({ firmId, owner: j.owner, key: j.id, projectId: pid, to: j.to, subject: j.subject, body: j.body, thread: j.thread, unsubscribe: j.unsubscribe }); done.push({ id: j.id, providerId: r.id, thread: r.thread, engId: j.engId }); continue; }
+        if (j.layer) { const pid = proj.get(j.engId) || j.projectId; if (!pid) throw Object.assign(new Error("The email service is not ready for this client yet"), { code: "unreachable" }); const r = await layer.sendLetter({ firmId, owner: j.owner, key: j.id, projectId: pid, to: j.to, subject: j.subject, body: j.body, thread: j.thread, unsubscribe: j.unsubscribe, replyTo: j.replyTo }); done.push({ id: j.id, providerId: r.id, thread: r.thread, engId: j.engId }); continue; }
         done.push({ id: j.id, providerId: j.channel === "voice" ? await voice.call({ from: j.from, to: j.to, say: j.body, idempotencyKey: j.id }) : j.channel === "text" ? await sms.send({ from: j.from, to: j.to, body: j.body, idempotencyKey: j.id }) : await email.send({ firmId, from: j.from, replyTo: j.replyTo, fromName: j.fromName, to: j.to, subject: j.subject, body: j.body, idempotencyKey: j.id, unsubscribe: j.unsubscribe }) }); }
       catch (err) { done.push({ id: j.id, error: String(err && err.message || err), code: err && err.code, layer: !!j.layer }); }
     }
@@ -225,7 +225,7 @@ function createApp({ store, sms, email, ai, clock, log, files, voice, cut, layer
       const un = T.unsubscribeLink ? T.unsubscribeLink(c, pc || undefined) : "", foot = un ? "\n\nYou're getting this because " + S.firm.name + " prepares your taxes. To stop these emails: https://" + un : "";
       const subject = m.subject || S.firm.sender + ": your " + e.year + " tax documents";
       const to = pc ? pc.email : c.email;
-      if (viaLayer) { jobs.push({ id: m.id, channel: "email", layer: true, owner: m.sender && m.sender !== "firm" ? m.sender : (e.mirror && e.mirror.owner) || c.preparer, engId: e.id, projectId: (e.mirror && e.mirror.id) || null, to, subject, body: m.body + foot, thread: pc ? null : e.thread || null, unsubscribe: un ? "https://" + un : undefined }); continue; }
+      if (viaLayer) { jobs.push({ id: m.id, channel: "email", layer: true, replyTo: S.firm.email || null,   /* the firm's own Tallyhound address: used only when the layer cannot hand us replies */ owner: m.sender && m.sender !== "firm" ? m.sender : (e.mirror && e.mirror.owner) || c.preparer, engId: e.id, projectId: (e.mirror && e.mirror.id) || null, to, subject, body: m.body + foot, thread: pc ? null : e.thread || null, unsubscribe: un ? "https://" + un : undefined }); continue; }
       jobs.push({ id: m.id, channel: "email", from: S.firm.domain && S.firm.domain.verified && S.firm.domain.from ? S.firm.domain.from : S.firm.email, replyTo: S.firm.email, fromName: S.firm.sender, to, subject, body: m.body + foot, unsubscribe: un ? "https://" + un : undefined });
     }
     return jobs;

@@ -2,20 +2,35 @@
 
 To: Claudio Caldato · Re: Tallyhound and Neeter, your answers
 
-Claudio, thank you for going through every row. Your answers changed our plan, so here is where we are, the answers to the questions you asked us, and the five things we need from you to keep going.
+Claudio, thank you for going through every row. Your answers changed our plan, so here is where we are, the answers to the questions you asked us, and the five things we need from you.
 
-## Where this leaves January
+## We are going ahead with Neeter for the pilot
 
-Your answers tell us that the pieces we need (an agent we can instruct, white labelling, a firm level, letters in our exact wording, sending on our signal, replies delivered to us) are all work still to be done, with no date. We cannot put two firms' client mail on something that does not exist yet, so:
+Two firms, about four CPAs, from January 15 to April 15. Our counsel has reviewed the mailbox permissions and your security answers and approved going ahead. So the question is no longer whether, but what has to exist by when.
 
-- **The pilot starts on January 15 without Neeter.** Tallyhound sends its letters itself.
-- **We would still like to add Neeter during or after the pilot**, starting with one test mailbox, as soon as the agent exists. Nothing on our side has to be rebuilt for that: our adapter already speaks A2A to the specification attached.
+Your answers tell us that the pieces we need are still to be built on your side: the agent, white labelling, letters in our exact wording, sending on our signal. Our side is finished and tested, so nothing will wait on us:
+
+- our server already speaks A2A to the specification attached (`AGENT.md`, with `contract.json` for the exact fields);
+- we already hand over a short-lived access token for each mailbox and renew it, as you asked. You never need the CPA to sign in to anything of yours;
+- the same tests we run here run against your sandbox, so "done" is unambiguous.
 
 ## The agent, specified
 
-You said the system will be reached through a Tallyhound-specific agent over A2A. Attached is `AGENT.md`, with `contract.json` for the exact fields. It is fourteen skills and four events. Each instruction is one A2A `message/send` with a single data part; there is no text for the agent to interpret and none we read back. Our side is built and tested against it, and the same tests run against your sandbox, so "done" is unambiguous.
+`AGENT.md` is fifteen skills and four events. Each instruction is one A2A `message/send` with a single data part; there is no text for the agent to interpret and none we read back. The section "What the pilot needs first" puts them in the order that gets a real letter out soonest.
 
 One point of difference to settle early. You describe an agent that holds the CPA's template and follows a schedule. We need the opposite: **Tallyhound holds the wording and the schedule, and tells the agent "send this, now".** Our rules decide when a client is written to (holds, working days, a document that arrived an hour ago, an opt-out), and a second scheduler would send letters ours had cancelled.
+
+## Dates
+
+| By | What |
+|---|---|
+| Week of December 7 | A 45-minute call to agree the pilot's skills and these dates |
+| December 19 | A sandbox agent that takes `provision`, `setToken`, `createProject`, `createTask` and `sendLetter`, and sends one real letter from a test mailbox exactly as we wrote it, with no notice and no signature |
+| January 4 | The sandbox passes our tests; bounces and opt-outs reach us; replies reach us, or we use Reply-To (below) |
+| January 8 | Both firms' CPAs connected, one test letter each |
+| January 15 | Pilot starts |
+
+If December 19 is not possible, please tell us now what is.
 
 ## Your questions
 
@@ -37,20 +52,20 @@ There is a simpler design if reading mail is the hard part: **Neeter does not re
 
 ## Three things your answers raise
 
-1. **Tokens.** A refresh token from our Google or Microsoft app can only be renewed with our app's secret. So either we keep it and hand you short-lived access tokens, or you run the sign-in app under a Tallyhound-branded screen. We prefer the first. Which works for you?
-2. **Mailbox permissions.** You list inbox read, and draft and send. Inbox read covers the whole mailbox. Our firms will ask whether it can be limited to mail on threads we started, or dropped entirely with the Reply-To design above.
-3. **Security evidence.** We understand SOC 2 is not planned. A firm's insurer will still ask something. Would you complete a short security questionnaire and tell us whether an outside penetration test has been done?
+1. **Tokens: settled.** You asked for valid access tokens, and that is what we send: one with `provision`, and a new one with `setToken` before each runs out. We keep the long-lived permission, because it can only be renewed with our app's secret.
+2. **Reply-To.** If handing us replies is hard, it does not have to be built for January. Would you support a Reply-To header on `sendLetter`? Replies would then come straight to the firm's Tallyhound address, and the agent would only ever send.
+3. **Security evidence.** We understand SOC 2 is not planned, and our counsel has accepted that for the pilot. A firm's insurer may still ask something. Would you complete a short security questionnaire and tell us whether an outside penetration test has been done?
 
 ## What we need from you
 
 | # | What | By |
 |---|---|---|
-| 1 | Read `AGENT.md` and tell us which of the fourteen skills you will build, and a date for a sandbox agent with one test mailbox | December 12 |
-| 2 | Tokens: access tokens from us, or your own sign-in app | December 12 |
+| 1 | Read `AGENT.md` and confirm the dates above, or give us yours | December 8 |
+| 2 | The agent's URL and how it authenticates us; a sandbox key | December 12 |
 | 3 | Reply-To on letters: yes or no. If no, how replies reach us | December 12 |
 | 4 | A price basis for white-label use, and confirmation that the pilot is free | December 19 |
 | 5 | Our data processing agreement (attached separately) reviewed, with your subprocessor list | December 19 |
 
-A 45-minute call in the week of December 7 would settle most of this. Appointments (section 5) stay where we left them: after the pilot.
+Appointments (section 5) stay where we left them: after the pilot.
 
 Jordan

@@ -35,7 +35,8 @@ test("1. every call the adapter makes is in the contract, with a key where the c
     const p = u.pathname; return json(p.endsWith("/keys") ? { key: "k1" } : p.endsWith("/partner") ? { name: "Tallyhound" } : p.endsWith("/events") ? { events: [], cursor: "c1" } : init.method === "GET" ? { name: "n", closed: false, tasks: [], history: [] } : { id: "x1", thread_id: "t1" }); }) as unknown as typeof fetch;
   for (const send of ["letters", "due_date"] as const) {
     const N = neeter({ baseUrl: "https://layer.example", partnerKey: "pk", keys: keys(), clock: () => new Date("2027-01-25T12:00:00Z"), fetch: f, send });
-    const a = (await N.provision({ firmId: "f1", userId: "u1", provider: "google", address: "pat@firm.example", refreshToken: "rt", scopes: SCOPES.google })).assistantId;
+    const a = (await N.provision({ firmId: "f1", userId: "u1", provider: "google", address: "pat@firm.example", refreshToken: "rt", accessToken: "at", accessExpiresAt: "2027-01-25T13:00:00.000Z", scopes: SCOPES.google })).assistantId;
+    await N.setToken!({ firmId: "f1", assistantId: a, accessToken: "at-2", expiresAt: "2027-01-25T14:00:00.000Z" });
     const p = (await N.upsertProject({ firmId: "f1", assistantId: a, key: "e1:v1", name: "Garcia, Maria 2026", email: "maria@x.example", closed: false, due: "2027-01-27" })).id;
     await N.upsertProject({ firmId: "f1", assistantId: a, key: "e1:v2", remoteId: p, name: "Garcia, Maria 2026", email: "maria@x.example", closed: true, due: null });
     const t = (await N.upsertTask({ firmId: "f1", assistantId: a, key: "i1:v1", projectId: p, title: "W-2 from Acme Logistics", status: "Open", note: "" })).id;
@@ -157,12 +158,13 @@ test("4e. the connection check: the layer's settings are checked for sense, then
 
 // Google's sign-in, stood in for: one good code, one address per test, and a record of what was withdrawn.
 function googleStandIn() {
-  const revoked: string[] = []; let next = "pat@firm1.test";
+  const revoked: string[] = [], state = { renewals: 0, withdrawn: false }; let next = "pat@firm1.test";
   const f = (async (url: string | URL, init: RequestInit = {}) => { const u = String(url), body = String(init.body || "");
-    if (u === "https://oauth2.googleapis.com/token") { const m = /code=good-([a-z@.0-9]+)/.exec(decodeURIComponent(body)); if (m) next = m[1]!; return m ? json({ access_token: "at", refresh_token: "rt-" + next, scope: SCOPES.google.join(" ") }) : json({ error: "invalid_grant" }, 400); }
+    if (u === "https://oauth2.googleapis.com/token" && body.includes("grant_type=refresh_token")) return state.withdrawn ? json({ error: "invalid_grant" }, 400) : json({ access_token: "at-" + ++state.renewals, expires_in: 3600 });
+    if (u === "https://oauth2.googleapis.com/token") { const m = /code=good-([a-z@.0-9]+)/.exec(decodeURIComponent(body)); if (m) next = m[1]!; return m ? json({ access_token: "at", refresh_token: "rt-" + next, expires_in: 3600, scope: SCOPES.google.join(" ") }) : json({ error: "invalid_grant" }, 400); }
     if (u.startsWith("https://openidconnect.googleapis.com/")) return json({ email: next, email_verified: true });
-    if (u === "https://oauth2.googleapis.com/revoke") { revoked.push(body); return json({}); } return json({}, 404); }) as unknown as typeof fetch & { revoked: string[] };
-  return Object.assign(f, { revoked });
+    if (u === "https://oauth2.googleapis.com/revoke") { revoked.push(body); return json({}); } return json({}, 404); }) as unknown as typeof fetch & { revoked: string[]; state: { renewals: number; withdrawn: boolean } };
+  return Object.assign(f, { revoked, state });
 }
 async function connect(b: { get(u: string): Promise<{ headers: Record<string, unknown> }> }, address = "pat@firm1.test") { const st = new URL(String((await b.get("/api/mailbox/google/start")).headers.location)).searchParams.get("state")!; const r = await b.get("/api/mailbox/google/callback?code=" + encodeURIComponent("good-" + address) + "&state=" + encodeURIComponent(st)); assert.equal(r.headers.location, "/settings?tab=mailbox&connected=1"); }
 
@@ -211,4 +213,30 @@ test("5b. the webhook takes an A2A delivery: each data part is one event, text p
   const T = createEngine(); T.load((await H.store.readState(firmId))!); assert.equal(T.S.clients[0].emailOff, true); assert.ok(!JSON.stringify(T.dump()).includes("not to worry"), "the layer's own words were kept");
   const n = H.layer.letters.length; for (let i = 0; i < 6; i++) { H.advance(24 * 3600); await H.worker.pass(); } assert.equal(H.layer.letters.length, n, "a letter went after the opt-out");
   await H.close();
+});
+test("5c. tokens: the layer is given a short-lived access token and never the long-lived one; the timer renews it before it runs out; a permission withdrawn at Google disconnects the mailbox", async () => {
+  const google = googleStandIn(), H = await build("memory", { layer: true, mailFetch: google }), { firmId } = await H.newFirm(), owner = await H.signInAs("pat1@firm1.test");
+  await connect(owner); const as = [...H.layer.assistants.keys()][0]!;
+  assert.equal(H.layer.tokens.get(as)!.accessToken, "at"); assert.ok(!JSON.stringify([...H.layer.tokenLog, ...H.layer.assistants.values()]).includes("rt-"), "the long-lived token reached the layer");
+  await H.worker.pass(); assert.equal(google.state.renewals, 0, "renewed with most of an hour left");
+  H.advance(50 * 60); await H.worker.pass(); assert.equal(google.state.renewals, 1); assert.equal(H.layer.tokens.get(as)!.accessToken, "at-1");
+  await H.worker.pass(); assert.equal(google.state.renewals, 1, "renewed twice in a row");
+  // Over the wire the adapter sends access_token on provision and setToken, and no refresh_token, unless NEETER_TOKENS=refresh.
+  const bodies: any[] = [], f = (async (_u: any, init: any) => { bodies.push(JSON.parse(String(init.body || "{}"))); return json({ id: "x1", key: "k1" }); }) as unknown as typeof fetch;
+  const N = neeter({ baseUrl: "https://layer.example", partnerKey: "pk", keys: keys(), clock: () => new Date(), fetch: f }); await N.provision({ firmId: "f1", userId: "u1", provider: "google", address: "pat@firm.example", refreshToken: "rt-secret", accessToken: "at", accessExpiresAt: "2027-01-25T13:00:00.000Z", scopes: SCOPES.google });
+  assert.ok(!JSON.stringify(bodies).includes("rt-secret")); assert.equal(bodies.find((b) => b.address).access_token, "at");
+  const N2 = neeter({ baseUrl: "https://layer.example", partnerKey: "pk", keys: keys(), clock: () => new Date(), fetch: f, tokens: "refresh" }); assert.equal(N2.setToken, undefined);
+  // The preparer removes Tallyhound at Google: the next renewal fails for good, and the mailbox shows as not connected.
+  google.state.withdrawn = true; H.advance(50 * 60); await H.worker.pass();
+  assert.equal(H.layer.assistants.size, 0); assert.equal((await owner.get("/api/mailbox")).json.mine, null);
+  await H.close(); void firmId;
+});
+test("5d. replies by Reply-To (NEETER_REPLIES=reply_to): every letter is handed the firm's own Tallyhound address, and the adapter sends it as reply_to only in that mode", async () => {
+  const H = await build("memory", { layer: true, mailFetch: googleStandIn() }), { firmId, ownerId } = await H.newFirm(), owner = await H.signInAs("pat1@firm1.test"); await connect(owner);
+  await H.app.staff(firmId, ownerId, (T: Engine) => { T.S.firm.hound.mode = "autopilot"; T.importRows(T.parseCSV("First,Last,Email\nMaria,Garcia,maria@x.example")); const e = T.S.engs[0]; e.confirmed = true; T.start(e.id); }); await H.worker.pass();
+  assert.equal(H.layer.letters.length, 1); assert.equal(H.layer.letters[0]!.replyTo, "test1@docs.tallyhound.test"); await H.close();
+  const bodies: any[] = [], f = (async (_u: any, init: any) => { bodies.push(JSON.parse(String(init.body || "{}"))); return json({ id: "x1", key: "k1", thread_id: "t1" }); }) as unknown as typeof fetch;
+  const letter = { firmId: "f1", assistantId: "a", key: "m1", projectId: "p", to: "maria@x.example", subject: "s", body: "b", thread: null, replyTo: "test1@docs.tallyhound.test" };
+  await neeter({ baseUrl: "https://layer.example", partnerKey: "pk", keys: keys(), clock: () => new Date(), fetch: f }).sendLetter(letter); assert.ok(!bodies.some((b) => "reply_to" in b));
+  await neeter({ baseUrl: "https://layer.example", partnerKey: "pk", keys: keys(), clock: () => new Date(), fetch: f, replyTo: true }).sendLetter({ ...letter, key: "m2" }); assert.equal(bodies.at(-1).reply_to, "test1@docs.tallyhound.test");
 });

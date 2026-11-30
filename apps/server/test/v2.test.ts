@@ -24,7 +24,7 @@ async function firm(kind: "memory" | "postgres", o: { connect?: boolean; confirm
   const revoked: string[] = [], reading: { doc: Record<string, unknown>; text: Record<string, unknown> | null } = { doc: W2, text: null };
   const mailFetch = (async (url: string | URL, init?: RequestInit) => {
     const u = String(url), body = String((init && init.body) || "");
-    if (u === "https://oauth2.googleapis.com/token") return body.includes("code=good-code") ? json({ access_token: "at-1", refresh_token: "rt-very-secret", scope: SCOPES.google.join(" ") }) : json({ error: "invalid_grant" }, 400);
+    if (u === "https://oauth2.googleapis.com/token") return body.includes("grant_type=refresh_token") ? json({ access_token: "at-renewed", expires_in: 3600 }) : body.includes("code=good-code") ? json({ access_token: "at-1", refresh_token: "rt-very-secret", scope: SCOPES.google.join(" ") }) : json({ error: "invalid_grant" }, 400);
     if (u.startsWith("https://openidconnect.googleapis.com/")) return json({ email: "Pat@MapleAndPine.example", email_verified: true });
     if (u === "https://oauth2.googleapis.com/revoke") { revoked.push(body); return json({}); }
     return json({}, 404);

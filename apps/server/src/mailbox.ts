@@ -48,7 +48,9 @@ export class MailboxError extends Error { code: string; constructor(code: string
 export interface AppKeys { clientId: string; clientSecret: string }
 export interface MailboxDeps { store: MailboxStore; secrets: Secrets; layer: MailLayer; google?: AppKeys; microsoft?: AppKeys; appUrl: string; stateSecret: string; clock: () => Date; fetch?: typeof fetch; log?: (event: string, ...ids: unknown[]) => void }
 interface Service { keys: AppKeys; authorize: string; tokenUrl: string; extra: Record<string, string>; needs: string[]; who(f: typeof fetch, access: string): Promise<string>; revoke?(f: typeof fetch, refresh: string): Promise<void> }
-type Tokens = { access_token?: string; refresh_token?: string; scope?: string; error?: string };
+type Tokens = { access_token?: string; refresh_token?: string; scope?: string; error?: string; expires_in?: number };
+/** A new access token is sent to the layer when the one it holds has less than this left. */
+export const TOKEN_MARGIN_MS = 15 * 60000;
 
 export function createMailboxes(d: MailboxDeps) {
   const f = d.fetch || fetch, say = d.log || (() => {}), services: Partial<Record<Provider, Service>> = {};
@@ -58,6 +60,7 @@ export function createMailboxes(d: MailboxDeps) {
     async revoke(ff, refresh) { await ff("https://oauth2.googleapis.com/revoke", form({ token: refresh })); } };
   if (d.microsoft) services.microsoft = { keys: d.microsoft, authorize: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize", tokenUrl: "https://login.microsoftonline.com/common/oauth2/v2.0/token", extra: { prompt: "consent" }, needs: [],
     async who(ff, access) { const r = await ff("https://graph.microsoft.com/v1.0/me?$select=mail,userPrincipalName", { headers: { authorization: "Bearer " + access } }), j = (await r.json().catch(() => ({}))) as { mail?: string; userPrincipalName?: string }; return r.ok ? String(j.mail || j.userPrincipalName || "").toLowerCase() : ""; } };
+  const expiry = new Map<string, number>();   // when the token each assistant holds runs out. Kept in memory: after a restart every mailbox simply gets a fresh one
   const redirect = (p: Provider) => d.appUrl.replace(/\/$/, "") + "/api/mailbox/" + p + "/callback";
   const sign = (body: string) => createHmac("sha256", d.stateSecret).update("mailbox." + body).digest("base64url");
   const stateFor = (firmId: string, userId: string, p: Provider) => { const body = Buffer.from(JSON.stringify({ f: firmId, u: userId, p, t: d.clock().getTime() })).toString("base64url"); return body + "." + sign(body); };
@@ -88,7 +91,8 @@ export function createMailboxes(d: MailboxDeps) {
       const others = (await d.store.list(firmId)).find((x) => x.userId !== userId && x.status === "active" && x.address === address); if (others) throw new MailboxError("taken", "That mailbox is already connected for someone else at your firm");
       const was = await d.store.get(firmId, userId); if (was && was.status === "active") await api.disconnect(firmId, userId);
       let assistantId: string;
-      try { assistantId = (await d.layer.provision({ firmId, userId, provider: p, address, refreshToken: t.refresh_token, scopes: SCOPES[p] })).assistantId; }
+      const expires = new Date(d.clock().getTime() + (Number(t.expires_in) || 3600) * 1000);
+      try { assistantId = (await d.layer.provision({ firmId, userId, provider: p, address, refreshToken: t.refresh_token, accessToken: t.access_token, accessExpiresAt: expires.toISOString(), scopes: SCOPES[p] })).assistantId; expiry.set(assistantId, expires.getTime()); }
       catch (err) { if (s.revoke) await s.revoke(f, t.refresh_token).catch(() => {}); say("mailbox_provision_failed", firmId, err instanceof LayerError ? err.code : "error"); throw new MailboxError("layer", "Your mailbox could not be set up just now. Nothing was connected. Try again in a few minutes"); }
       await d.store.put({ firmId, userId, provider: p, address, scopes: SCOPES[p], status: "active", assistantId, sealedToken: await d.secrets.seal(firmId, Buffer.from(t.refresh_token, "utf8"), LABEL), connectedAt: d.clock(), revokedAt: null });
       await changed(firmId, userId, { provider: p, address }); say("mailbox_connected", firmId, p); return { address };
@@ -117,6 +121,27 @@ export function createMailboxes(d: MailboxDeps) {
     },
     /** Closing a firm: every mailbox is disconnected and every assistant removed, before the firm's key is destroyed (the tokens are sealed with it). */
     async removeAll(firmId: string): Promise<number> { let n = 0; for (const r of await d.store.list(firmId)) if (r.status === "active" && (await api.disconnect(firmId, r.userId))) n++; return n; },
+    /** Keeps the layer supplied with a valid short-lived token for each connected mailbox (the timer calls this every pass). The long-lived
+     *  permission stays sealed here; it is used only to ask Google or Microsoft for the next short one. A permission the preparer has
+     *  withdrawn at their provider disconnects the mailbox, so the app says letters are waiting instead of failing in silence. Returns how many were sent. */
+    async keepTokens(firmId: string): Promise<number> {
+      if (!d.layer.setToken) return 0; let n = 0;
+      for (const r of await d.store.list(firmId)) {
+        if (r.status !== "active" || !r.assistantId || !r.sealedToken || r.linked) continue; const s = services[r.provider]; if (!s) continue;
+        const known = expiry.get(r.assistantId); if (known && known - d.clock().getTime() > TOKEN_MARGIN_MS) continue;
+        try {
+          const refresh = (await d.secrets.open(firmId, r.sealedToken, LABEL)).toString("utf8");
+          const res = await f(s.tokenUrl, form({ client_id: s.keys.clientId, client_secret: s.keys.clientSecret, grant_type: "refresh_token", refresh_token: refresh, ...(r.provider === "microsoft" ? { scope: SCOPES.microsoft.join(" ") } : {}) })), t = (await res.json().catch(() => ({}))) as Tokens;
+          if (!res.ok && t.error === "invalid_grant") { say("mailbox_permission_withdrawn", firmId, r.provider); await api.disconnect(firmId, r.userId); continue; }
+          if (!res.ok || !t.access_token) { say("mailbox_token_failed", firmId, r.provider); continue; }
+          const until = new Date(d.clock().getTime() + (Number(t.expires_in) || 3600) * 1000);
+          await d.layer.setToken({ firmId, assistantId: r.assistantId, accessToken: t.access_token, expiresAt: until.toISOString() }); expiry.set(r.assistantId, until.getTime()); n++;
+          // Microsoft hands back a new long-lived token each time; the old one stops working, so the new one is sealed in its place.
+          if (t.refresh_token && t.refresh_token !== refresh) await d.store.put({ ...r, sealedToken: await d.secrets.seal(firmId, Buffer.from(t.refresh_token, "utf8"), LABEL) });
+        } catch { say("mailbox_token_failed", firmId, r.provider); }
+      }
+      return n;
+    },
     /** Only when the layer cannot call us: fetches what each connected mailbox's assistant has for us and hands each event on. Returns how many. */
     async poll(firmId: string, handle: (e: import("./maillayer.ts").LayerEvent) => Promise<unknown>): Promise<number> {
       if (!d.layer.listEvents) return 0; let n = 0;

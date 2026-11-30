@@ -412,7 +412,6 @@
          "external_id",
          "provider",
          "address",
-         "refresh_token",
          "scopes"
         ],
         "properties": {
@@ -431,9 +430,21 @@
           "type": "string",
           "format": "email"
          },
+         "access_token": {
+          "type": "string",
+          "description": "A short-lived access token for the CPA's mailbox, from Tallyhound's own sign-in app. This is what Neeter asked for (its answers of November 2026). The layer never holds anything long-lived: Tallyhound sends a new one with setToken before this one runs out."
+         },
+         "access_token_expires_at": {
+          "type": [
+           "string",
+           "null"
+          ],
+          "format": "date-time",
+          "description": "When that token stops working."
+         },
          "refresh_token": {
           "type": "string",
-          "description": "Issued to Tallyhound's own sign-in app. The layer uses it to send and to read replies on threads Tallyhound started."
+          "description": "Only if the layer runs its own sign-in app or is given Tallyhound's long-lived permission (NEETER_TOKENS=refresh). A refresh token from Tallyhound's app cannot be renewed without that app's secret, which is never shared, so the default is access_token above."
          },
          "scopes": {
           "type": "array",
@@ -528,6 +539,56 @@
      },
      "5XX": {
       "description": "Tallyhound retries with backoff for 24 hours, then tells a person."
+     }
+    }
+   }
+  },
+  "/v1/assistants/{assistantId}/token": {
+   "put": {
+    "operationId": "setToken",
+    "summary": "A fresh short-lived access token for one mailbox. Sent by Tallyhound's timer when the one the layer holds has less than fifteen minutes left, and after any restart. The layer uses the newest one it has been given.",
+    "parameters": [
+     {
+      "name": "assistantId",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "security": [
+     {
+      "firmKey": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "access_token",
+         "expires_at"
+        ],
+        "properties": {
+         "access_token": {
+          "type": "string"
+         },
+         "expires_at": {
+          "type": "string",
+          "format": "date-time"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "204": {
+      "description": "Stored."
      }
     }
    }
@@ -1202,6 +1263,11 @@
          },
          "add_signature": {
           "const": false
+         },
+         "reply_to": {
+          "type": "string",
+          "format": "email",
+          "description": "Optional. Set as the letter's Reply-To header. Tallyhound sends it only when the layer cannot hand replies over (NEETER_REPLIES=reply_to): the client's reply then goes to the firm's own Tallyhound address and the layer reads nothing."
          }
         }
        }
@@ -1416,6 +1482,7 @@
    "revokeFirmKey",
    "sendLetter",
    "setDueDate",
+   "setToken",
    "updateProject",
    "updateTask",
    "whoAmI"

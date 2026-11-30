@@ -39,13 +39,14 @@ One HTTPS POST per instruction to the agent's URL: JSON-RPC 2.0, method `message
   "artifacts": [ { "artifactId": "a1", "parts": [ { "kind": "data", "data": { "id": "lt_501", "thread_id": "th_88" } } ] } ] } }
 ```
 
-## The fourteen skills
+## The fifteen skills
 
 | Skill (`op`) | What it does | Needs something Neeter does not have today |
 |---|---|---|
 | `whoAmI` | Says which partner the key belongs to. Our connection check | |
 | `makeFirmKey`, `revokeFirmKey` | A key limited to one firm's mailboxes, replaced every 90 days | A firm level (white labelling) |
-| `provision` | Makes the assistant for one CPA's mailbox from the permission the CPA gave Tallyhound. No Neeter sign-in, no Neeter screen. One assistant per mailbox | Storing our tokens; white labelling |
+| `provision` | Makes the assistant for one CPA's mailbox from an access token for the permission the CPA gave Tallyhound. No Neeter sign-in, no Neeter screen. One assistant per mailbox | Storing our tokens; white labelling |
+| `setToken` | A fresh short-lived access token for one mailbox. We send one before the last runs out | Storing our tokens |
 | `remove` | Removes an assistant and everything it holds. Sending and reading stop at once | The stop signal |
 | `createProject`, `updateProject`, `getProject`, `forgetProject` | One project per client. `getProject` returns its tasks and every status change, for our nightly comparison | Provisioning |
 | `createTask`, `updateTask` | One task per document owed. Statuses: Open, Completed, Done, On hold, Canceled | Provisioning |
@@ -68,17 +69,26 @@ A reply is filed to a client only when it is on that client's thread or `sender_
 
 ## Tokens
 
-Tallyhound owns the Google and Microsoft sign-in apps, so the consent screen says Tallyhound. A refresh token from those apps can only be renewed with our app's secret, which we cannot share. So one of these, your choice:
+You said Neeter needs valid access tokens, so that is what it gets. Tallyhound owns the Google and Microsoft sign-in apps (the consent screen says Tallyhound) and keeps each CPA's long-lived permission. `provision` carries a short-lived access token and when it expires. Before it runs out we call `setToken` with the next one. Use the newest token you have been given; never ask the CPA to sign in.
 
-1. **We keep the refresh token and give you access tokens.** `provision` carries an access token and its expiry; we send a new one before it runs out. You never hold anything long-lived.
-2. **You run the sign-in app** under a Tallyhound-branded consent screen, and hold the refresh token yourselves.
+The permissions behind the token are send, and read (Gmail: `gmail.send`, `gmail.readonly`; Microsoft: `Mail.Send`, `Mail.Read`). There is no calendar permission in the pilot.
 
-We prefer the first. Tell us which, and the contract changes to match.
+## What the pilot needs first
+
+In this order, so that a real letter can go as early as possible:
+
+1. `whoAmI`, `provision`, `setToken`, `remove`
+2. `createProject`, `createTask`, `sendLetter`: one real letter from a test mailbox, exactly as written, with no notice and no signature
+3. `updateProject`, `updateTask`, `getProject`, `forgetProject`
+4. Events: `bounce` and `opt_out`; then `reply`, or tell us to use Reply-To instead
+5. `makeFirmKey`, `revokeFirmKey`. Until you have a firm level these may hand back the partner key
+
+`setDueDate` and `listEvents` are only needed if 2 or 4 cannot be done.
 
 ## What we need you to confirm
 
 1. The agent's URL, and how it authenticates us (a bearer key is assumed).
 2. That a `messageId` seen before changes nothing.
-3. Which of the fourteen skills will exist, and by when.
+3. Dates for the pilot's skills (below).
 4. Whether you will call our webhook, or we ask with `listEvents`.
-5. Tokens: option 1 or 2.
+5. Reply-To on `sendLetter`: yes or no.

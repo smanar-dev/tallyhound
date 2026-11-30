@@ -30,7 +30,7 @@ export async function world(o: { letters?: boolean; layer?: boolean } = {}) {
   const port = await freePort(), url = "http://127.0.0.1:" + port, H = await build("memory", { ai, appUrl: url, letters: o.letters === true, layer: o.layer === true,
     // A stand-in for Google's sign-in when a preparer connects a mailbox: one good code, one mailbox address.
     mailFetch: (async (u: unknown, init: RequestInit = {}) => { const ok = (v: unknown, st = 200) => new Response(JSON.stringify(v), { status: st, headers: { "content-type": "application/json" } }), body = String(init.body || "");
-      if (String(u) === "https://oauth2.googleapis.com/token") return body.includes("code=good-code") ? ok({ access_token: "at-1", refresh_token: "rt-1", scope: SCOPES.google.join(" ") }) : ok({ error: "invalid_grant" }, 400);
+      if (String(u) === "https://oauth2.googleapis.com/token") return body.includes("grant_type=refresh_token") ? ok({ access_token: "at-renewed", expires_in: 3600 }) : body.includes("code=good-code") ? ok({ access_token: "at-1", refresh_token: "rt-1", scope: SCOPES.google.join(" ") }) : ok({ error: "invalid_grant" }, 400);
       if (String(u).startsWith("https://openidconnect.googleapis.com/")) return ok({ email: "pat@mapleandpine.example", email_verified: true }); return ok({}); }) as unknown as typeof fetch,
     // A stand-in for the model reading a prior-year return.
     prior: () => ({ tax_year: 2025, is_return: true, note: "A 2025 return", items: [{ form: "1099INT", payer: "First Farmers Bank", why: "Interest on Schedule B" }, { form: "1098", payer: "", why: "Mortgage interest" }] }), signup: { open: true },

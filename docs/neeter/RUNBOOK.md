@@ -4,9 +4,11 @@ From "Neeter has answered" to "a pilot firm's letters leave from the CPA's mailb
 
 **Where things are.** `BRIEF.md` is what we send Neeter. `contract.json` is the interface our adapter is written to. The adapter is `apps/server/src/integrations/neeter/index.ts`. The stand-in is `fake.ts` in the same folder. `apps/server/test/neeter.test.ts` holds the adapter to the contract and runs the conformance suite.
 
-**Where we are (November 30).** Neeter has answered (`ANSWERS.md`): no REST interface, an agent over A2A that is not built yet, no date. The pilot runs as section 0 describes. `REPLY.md` is the reply to send and `AGENT.md` the specification that goes with it. Sections 1 to 3 below apply once Neeter has a sandbox agent.
+**Where we are (November 30).** Neeter has answered (`ANSWERS.md`): no REST interface, an agent over A2A that is not built yet. **The pilot runs with Neeter** (decided November 30; counsel has approved the mailbox permissions). `REPLY.md` is the reply to send and `AGENT.md` the specification that goes with it; `ANSWERS.md` has the dates. For the pilot set `TH_MAIL_LAYER=neeter`, `NEETER_TRANSPORT=a2a` and leave `NEETER_TOKENS` at `access`. Sections 1 to 3 below apply once Neeter has a sandbox agent. January 4 is the day to decide, firm by firm, whether it starts on its CPAs' mailboxes or on section 0.
 
-## 0. The pilot: run without it
+## 0. Until the agent is ready, or if a date slips: run without it
+
+A firm can be moved either way at any time, with nothing lost: `npm run admin -- set-mail --firm f_… --mode own` (letters from its Tallyhound address) and `--mode mailbox` (letters from its CPAs' own mailboxes).
 
 Leave `TH_MAIL_LAYER` unset. Every firm is email-first and its letters go from its Tallyhound address through Postmark; replies come back there. Nothing below is needed for that.
 

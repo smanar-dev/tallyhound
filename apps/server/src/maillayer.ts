@@ -14,14 +14,17 @@ export interface LayerProject { name: string; closed: boolean; tasks: { id: stri
 /** What the layer does, addressed by assistant (one per connected mailbox). Every write carries a key and may be repeated safely (TH-NTR-3). */
 export interface MailLayer {
   /** Makes the assistant for one preparer's mailbox, from the permission the preparer gave Tallyhound. No second sign-in (TH-MBX-1). */
-  provision(a: { firmId: string; userId: string; provider: "google" | "microsoft"; address: string; refreshToken: string; scopes: string[] }): Promise<{ assistantId: string }>;
+  provision(a: { firmId: string; userId: string; provider: "google" | "microsoft"; address: string; refreshToken: string; accessToken?: string; accessExpiresAt?: string; scopes: string[] }): Promise<{ assistantId: string }>;
+  /** A fresh short-lived access token for one mailbox (the layer's answer of November 2026: it needs valid access tokens from us). The
+   *  preparer's long-lived permission never leaves Tallyhound; this is sent again before each one runs out. */
+  setToken?(a: { firmId: string; assistantId: string; accessToken: string; expiresAt: string }): Promise<void>;
   /** Removes an assistant and everything it holds. Letters and reading stop at once (TH-MBX-3). */
   remove(a: { firmId: string; assistantId: string }): Promise<void>;
   upsertProject(a: { firmId: string; assistantId: string; key: string; remoteId?: string | null; name: string; email: string; closed: boolean; due: string | null }): Promise<{ id: string }>;
   upsertTask(a: { firmId: string; assistantId: string; key: string; projectId: string; remoteId?: string | null; title: string; status: TaskStatus; note: string }): Promise<{ id: string }>;
   forgetProject(a: { firmId: string; assistantId: string; key: string; projectId: string }): Promise<void>;
   /** Sends one letter now, exactly as written, from the preparer's own address, with no signature or footer added (TH-WLB-2). */
-  sendLetter(a: { firmId: string; assistantId: string; key: string; projectId: string; to: string; subject: string; body: string; thread?: string | null; unsubscribe?: string }): Promise<{ id: string; thread: string }>;
+  sendLetter(a: { firmId: string; assistantId: string; key: string; projectId: string; to: string; subject: string; body: string; thread?: string | null; unsubscribe?: string; replyTo?: string | null }): Promise<{ id: string; thread: string }>;
   getProject(a: { firmId: string; assistantId: string; projectId: string }): Promise<LayerProject | null>;
   /** Only when the layer cannot call us: the events for one assistant since a cursor it gave us last time. */
   listEvents?(a: { firmId: string; assistantId: string; cursor: string | null }): Promise<{ events: LayerEvent[]; cursor: string | null }>;
@@ -55,7 +58,7 @@ export function checkNames(fields: Record<string, unknown>): void {
 export function guarded(layer: MailLayer): MailLayer {
   return { ...layer,
     provision: (a) => layer.provision(a), remove: (a) => layer.remove(a), forgetProject: (a) => layer.forgetProject(a), getProject: (a) => layer.getProject(a),
-    listEvents: layer.listEvents ? (a) => layer.listEvents!(a) : undefined, whoAmI: layer.whoAmI ? () => layer.whoAmI!() : undefined, maintain: layer.maintain ? (f) => layer.maintain!(f) : undefined,
+    listEvents: layer.listEvents ? (a) => layer.listEvents!(a) : undefined, whoAmI: layer.whoAmI ? () => layer.whoAmI!() : undefined, maintain: layer.maintain ? (f) => layer.maintain!(f) : undefined, setToken: layer.setToken ? (a) => layer.setToken!(a) : undefined,
     async upsertProject(a) { checkNames({ name: a.name, email: a.email, due: a.due }); return layer.upsertProject(a); },
     async upsertTask(a) { checkNames({ title: a.title, note: a.note }); if (!TASK_STATUS.includes(a.status)) throw new LayerError("schema", "Unknown status"); return layer.upsertTask(a); },
     async sendLetter(a) { if (/\battachment\b.*base64|^%PDF/im.test(a.body)) throw new LayerError("schema", "A letter never carries a file"); return layer.sendLetter(a); } };
