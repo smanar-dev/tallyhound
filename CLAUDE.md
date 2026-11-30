@@ -5,7 +5,7 @@ Tallyhound collects tax documents from an accounting firm's clients. Since Novem
 ## The one job
 Tallyhound does one job: client list, checklist, chase, check. `docs/SCOPE.md` defines it and lists what is out. Before building anything, ask which of the four steps it improves. If the answer is none, stop and ask the owner.
 
-Every document must pass three checks, and `T.verdict(doc)` is the only place they are computed: right document, right information, clear to read. Screens, logs and client messages all read from it. Do not re-implement the checks anywhere else.
+Every document must pass three checks, and `T.verdict(doc)` is the only place they are computed: right document, right information, clear to read. Screens, logs and client messages all read from it. Do not re-implement the checks anywhere else. What the engine does with a document (`decide`) acts on `T.verdict(d).facts`; a test in `test/engine.test.js` runs a few thousand documents and fails if the two ever disagree.
 
 ## Ease of use
 `docs/REBRAND.md` is the brand, the words and the six features (fetch intensity, fetch until verified, voice, barks, reply understanding, season memory) as they apply here. The hound never appears beside an error or on anything a firm's client sees; Fox orange is a fill, never text; a bark is for staff only.
@@ -16,11 +16,13 @@ Every document must pass three checks, and `T.verdict(doc)` is the only place th
 `docs/V2.md` is the map. Read its "What is not real yet" before touching the mail layer.
 - A firm with `firm.letters` set (every firm the service makes) sends letters, never texts. The texting code is kept, switched off, and still has its tests; do not delete it and do not switch it on.
 - Tallyhound is the record. The mail layer's list of who owes what is a copy, written and repaired from the engine (`mirrorWant`, `mirrorJobs`, `reconcile`). Never read a decision out of the layer.
-- The layer's name appears only in `apps/server/src/integrations/neeter/`, `runtime.ts`, the webhook path and the docs. Never on a screen, in an email, in anything sent to a browser, or anywhere under `apps/web`. `apps/server/test/v2.test.ts` scans for it. Only `runtime.ts` may import the adapter.
+- The layer's name appears only in `apps/server/src/integrations/neeter/`, `runtime.ts`, the webhook path, the adapter's own test and settings names (`neeter.test.ts`, `NEETER_*` in `.env.example`) and the docs. Elsewhere in server code, packages and `db/` it may appear only as one of those addresses; operator tooling says "mail layer". Never on a screen, in an email, in anything sent to a browser, or anywhere under `apps/web`. `apps/server/test/v2.test.ts` scans for it. Only `runtime.ts` may import the adapter.
 - Only names go to the layer: a client's name and email, a form's name, who issues it. Never an amount, an identifier or anything from a document (`checkNames`).
 - No model-written text reaches a client of an email-first firm. Letters and replies are the fixed wording of the firm's voice.
 - During the pilot a reply may change nothing by itself except the rows the spec marks automatic; the rest are one-click steps in the review queue (`hound.oneClick`). Every document the sniff test decides also goes to a person (`firm.confirmAll`).
-- A client's upload link (`e.link.key`) and the layer's ids (`e.mirror`) never leave the server.
+- A client's upload link (`e.link.key`), a contact's link, every unsubscribe key and the layer's ids (`e.mirror`, message and event ids) never leave the server. One helper in `server.ts` strips them from everything a browser is sent; a new endpoint that returns firm state or message text must go through it.
+- A reply through the layer is the client's only when it is on that client's thread or the layer says the sender passed its checks. Anything else waits for a person, like unconfirmed mail at the firm's address (`unconfirmed` in `packages/core/pipeline.js`). The layer's own reading of a reply is never acted on.
+- English only: `langOf` answers "en" for every client of an email-first firm until Spanish has had native review (T-31).
 
 ## Fetch lists (client import)
 `docs/FETCH.md` is the map. What a client is asked for is their fetch list: a proposal until the firm approves it, and every letter, upload page, reminder and sniff test reads it.
@@ -37,10 +39,10 @@ Every document must pass three checks, and `T.verdict(doc)` is the only place th
 - Run `npm run check` (type check, lint, all tests, the web build and the browser tests) before and after every change. All tests must pass before a ticket is done. Set `DATABASE_URL` to a throwaway Postgres to include the tests that need a real server.
 - The engine never talks to the outside world. Texting, email, storage and the model live behind the interfaces in `packages/core/pipeline.js`. Keep it that way.
 - The model reads and writes. Code decides. Never let model output trigger an action without the engine's checks: `outputCheck`, `composeDone`, and the opt-out rule in `inboundText`.
-- Opt-out wording always wins. In an email-first firm that is the unsubscribe link in every letter and any reply that asks to stop: every letter to that address stops at once and a person is told. In a texting firm, consent replies (STOP, START, HELP) always send immediately, in every mode.
+- Opt-out wording always wins. In an email-first firm that is the unsubscribe link in every letter and any reply that asks to stop: every letter to that address stops at once and a person is told. It is by address, for clients and contacts alike, and every way an address gets in (Details, a contact, an import) asks `addressStopped` first. In a texting firm, consent replies (STOP, START, HELP) always send immediately, in every mode.
 - Never log document contents, message bodies or model prompts in plain application logs. Log ids and outcomes.
 - No real client data in development or tests. Use the synthetic forms.
-- Data rules (`docs/SECURITY.md`). Never add a field for a Social Security number, date of birth, bank detail or an amount from a document. Every inbound message goes through `scrub` before it is stored. Every store is wrapped in `encryptedStore`; nothing reaches the database or the bucket unsealed. A stored file is deleted only after the state that forgets it has been saved (`dropFiles`). Deletion on schedule runs whatever the firm's billing state.
+- Data rules (`docs/SECURITY.md`). Never add a field for a Social Security number, date of birth, bank detail or an amount from a document. Every inbound message goes through `scrub` before it is stored, before it is queued (`scrubEvent`) and before the model sees it; free text staff type (notes, names, payers) goes through it too. Every store is wrapped in `encryptedStore`; nothing reaches the database or the bucket unsealed. A stored file is deleted only after the state that forgets it has been saved (`dropFiles`). Deletion on schedule runs whatever the firm's billing state.
 - Without the mail layer, Tallyhound connects to nobody's mailbox: email arrives at the firm's Tallyhound address. With it, a preparer connects their own mailbox, with their own consent, through `apps/server/src/mailbox.ts` and nowhere else; the token is sealed with the firm's key and never sent to a browser. Mail whose sender cannot be confirmed is never filed to a client automatically (`docs/INTEGRATIONS.md`).
 - Work the tickets in `docs/TICKETS.md` in order. Each has acceptance checks. Do not start a ticket marked AFTER LAUNCH.
 

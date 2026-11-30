@@ -101,3 +101,22 @@ test("audit: a queued email or text event is scrubbed before it is sealed; ids, 
   assert.equal(out.TextBody, "My SSN is [SSN removed], born [date of birth removed]"); assert.equal(out.MessageID, "a123456789b"); assert.equal(out.MediaUrl0, "https://api.example/ME123456789abc"); assert.equal(out.Attachments[0].Content, "MTIzNDU2Nzg5");
   assert.equal(scrubEvent("upload", ev).toString("utf8"), ev.toString("utf8"));
 });
+
+test("a prior-year PDF is read off the main thread: a normal file reads, and a reader that never finishes is cut off as unreadable", async () => {
+  const { readPdfSafe } = await import("../src/readsafe.ts"), { pdfPagesWith } = await import("./harness.ts");
+  const ok = await readPdfSafe(new Uint8Array(pdfPagesWith([["2025 Tax Organizer", "Prior Year Summary for Maria Garcia", "W-2 Midtown Transit 52,310.00"]])));
+  assert.equal(ok.status, "read"); assert.ok(ok.findings.some((f: any) => f.kind === "payer" && f.payer === "Midtown Transit")); assert.ok(!JSON.stringify(ok).includes("52,310"));
+  const hang = new URL("data:text/javascript,setInterval(()=>{},1000)"), t0 = Date.now(), r = await readPdfSafe(new Uint8Array([1, 2, 3]), { ms: 300, worker: hang });
+  assert.equal(r.status, "unreadable"); assert.ok(Date.now() - t0 < 5000);
+  assert.equal((await readPdfSafe(new Uint8Array([37, 80, 68, 70, 45, 0, 0, 0]))).status, "unreadable");
+});
+
+test("a client's PDF is opened in a worker: it still reads, cuts and counts, and a job that never finishes gets the answer an unopenable file gets", async () => {
+  const F = await import("../src/files.ts"), { pdfPagesWith } = await import("./harness.ts");
+  const two = pdfPagesWith([["Form W-2 Wage and Tax Statement 2026"], ["Form 1099-INT Interest Income 2026"]]);
+  assert.match(await F.pdfText(two), /W-2/); assert.equal(await F.pdfCount(two), 2); const pages = await F.pdfPages(two); assert.equal(pages!.length, 2); assert.ok(Buffer.isBuffer(pages![0]) && pages![0]!.length > 1000);
+  assert.equal(await F.pdfCut(two, [1, 2], []), two, "every page: the caller's own bytes come back"); const one = await F.pdfCut(two, [1], [[2]]); assert.ok(one && one !== two && (await F.pdfCount(one)) === 1);
+  assert.equal(await F.pdfText(Buffer.from("not a pdf")), ""); assert.equal(await F.pdfPages(Buffer.from("not a pdf")), null);
+  const hang = new URL("data:text/javascript,setInterval(()=>{},1000)"), t0 = Date.now();
+  assert.equal(await F.inWorker("pdfText", [two], "", { ms: 300, worker: hang }), ""); assert.ok(Date.now() - t0 < 5000);
+});

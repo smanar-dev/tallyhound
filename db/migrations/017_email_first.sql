@@ -24,6 +24,6 @@ create table if not exists mail_layer_key (
   issued_at  timestamptz not null default now()
 );
 
--- The spec's neeter_link, neeter_outbox and upload_link tables are not made. Those records live inside each firm's sealed state
+-- The spec's mail layer link, mail layer outbox and upload_link tables are not made. Those records live inside each firm's sealed state
 -- (the engagement's mirror and link), so they are saved in the same write as the change that caused them and are never in the
 -- database in the clear. See docs/V2.md, "Where the build differs".

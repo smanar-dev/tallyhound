@@ -967,7 +967,7 @@
       const email = g(r, "email").trim().toLowerCase(), stoppedAddr = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) && addressStopped(email), okEmail = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) && !stoppedAddr, ref = clean(g(r, "ref")).slice(0, 40), rv = g(r, "returning").trim().toLowerCase();
       let phone = g(r, "mobile").replace(/\D/g, ""); if (phone.length === 11 && phone[0] === "1") phone = phone.slice(1); if (phone.length !== 10) phone = "";
       const spFirst = sp ? sp.split(/[ ,]/)[0] : "", household = sp ? first + " and " + (sp.includes(" ") && !sp.endsWith(" " + last) ? sp : spFirst + " " + last) : first + " " + last;
-      const row = { n: k + 2, first, last, spouse: sp || null, household, email: okEmail ? email : "", phone, phoneE164: phone ? "+1" + phone : "", ref, returning: /^(y|yes|true|1|returning|existing|r|ret)$/.test(rv) ? true : /^(n|no|false|0|new)$/.test(rv) ? false : null, status: "ok", why: "", clientId: null, engId: null };
+      const row = { n: k + 2, first, last, spouse: sp || null, household, email: okEmail ? email : "", phone, phoneE164: phone ? "+1" + phone : "", ref, returning: /^(y|yes|true|1|returning|existing|r|ret)$/.test(rv) ? true : /^(n|no|false|0|new)$/.test(rv) ? false : null, status: "ok", why: "", clientId: null, engId: null, prep: clean(g(r, "preparer")), tzRaw: clean(g(r, "tz")), langRaw: clean(g(r, "lang")) };   // kept on the row so a row decided later is made the same way
       if (!first || !last) { row.status = "rejected"; row.why = "Name missing"; out.push(row); return; }
       if (badName(first + " " + last + " " + (sp || ""))) { row.status = "rejected"; row.why = "The name holds a link or an email address"; out.push(row); return; }
       const byRef = ref ? S.clients.find((c) => c.ref === ref) : null, byEmail = okEmail ? S.clients.find((c) => c.email === email) : null;
@@ -992,7 +992,7 @@
     return importView(bid);
   }
   function importCreate(b, row, r, g, like) {
-    const c = { id: id("c"), ref: row.ref || "", first: row.first, last: row.last, email: row.email, mobile: row.phone, emailOk: !!row.email, lang: !LETTERS() && /es|span/i.test(g ? g(r, "lang") : "") ? "es" : "en", preparer: ((g && S.users.find((u) => u.first.toLowerCase() === g(r, "preparer").toLowerCase())) || S.users.find((u) => u.role !== "read_only" && u.role !== "owner") || S.users[0]).id, textConsent: "none", consentLog: [], notes: "", tz: g ? zoneOf(g(r, "tz")) : null };
+    const c = { id: id("c"), ref: row.ref || "", first: row.first, last: row.last, email: row.email, mobile: row.phone, emailOk: !!row.email, lang: !LETTERS() && /es|span/i.test(g ? g(r, "lang") : row.langRaw || "") ? "es" : "en", preparer: (S.users.find((u) => u.first.toLowerCase() === String(g ? g(r, "preparer") : row.prep || "").toLowerCase()) || S.users.find((u) => u.role !== "read_only" && u.role !== "owner") || S.users[0]).id, textConsent: "none", consentLog: [], notes: "", tz: zoneOf(g ? g(r, "tz") : row.tzRaw || "") };
     if (row.spouse) c.spouseName = row.spouse; c.household = row.household; if (row.returning !== null) c.returning = row.returning;
     if (like) { const o = client(like); if (o) { c.householdId = o.householdId || o.id; o.householdId = o.householdId || o.id; } }
     S.clients.push(c); const e = newEng(c.id); e.importBatch = b.id; listOf(e.id); row.clientId = c.id; row.engId = e.id; row.created = true; return c;
@@ -1002,7 +1002,9 @@
     const b = batchOf(bid), row = b && b.rows.find((x) => x.n === n); if (!row || row.status !== "possible_duplicate") return "Nothing to decide for that row"; if (!may()) return "Not allowed";
     if (choice === "skip") { row.status = "skipped"; row.why = "Skipped by " + S.user.name; return null; }
     if (choice !== "new") return "Choose: a new client, or skip"; const shares = /Shares an email/.test(row.why);
-    importCreate(b, Object.assign(row, shares ? { email: "" } : {}), null, null, row.like); row.status = shares ? "no_email" : "ok"; row.why = shares ? "A second return in the household. Its contact details are offered on the client's page, not assumed" : ""; return null;
+    // Review: only a row that shares an email is a second return in the same household. A same-name row is its own client, and one with no email says so.
+    importCreate(b, Object.assign(row, shares ? { email: "" } : {}), null, null, shares ? row.like : null); row.status = shares || !row.email ? "no_email" : "ok";
+    row.why = shares ? "A second return in the household. Its contact details are offered on the client's page, not assumed" : !row.email ? "No email: no letter goes until one is added" : ""; return null;
   }
   /** One file read in the browser (or on the server): its findings go to the row it belongs to, or to the tray. */
   function importRecord(bid, rec, n) {
@@ -1576,7 +1578,7 @@
   function staffDoc(cid, spec) { const held = S.hold; S.hold = []; let d; try { d = inboundDoc(cid, spec, "staff", { silent: true }); } finally { S.hold = held; } const e = engOf(cid); if (e && d) { timeline(e, "Document added by " + S.user.name + ": " + (FORMS[d.form] || FORMS.OTHER).plain, S.user.name); audit("document.staff_upload", client(cid).last); } return d; }
   function inboundDoc(cid, spec, channel, opt) {
     const c = cid ? client(cid) : null, e = c ? engOf(c.id) : null;
-    const d = { id: id("d"), engId: e ? e.id : null, clientId: cid, form: spec.form, year: spec.year, payer: spec.payer || "", recipient: spec.recipient || "self", qualityKind: spec.quality || "clear", corrected: !!spec.corrected, channel: channel || "text", at: new Date(S.now), state: "stored", findings: [], reasons: [], versions: [], image: spec.image || null, pages: spec.pages || null, read: spec.read || null, recipientName: spec.recipientName || "", missingSpec: spec.missing || [], part: spec.part || null, pageOf: spec.pageOf || null };
+    const d = { id: id("d"), engId: e ? e.id : null, clientId: cid, form: spec.form, year: spec.year, payer: spec.read ? docPayer(spec.payer) : cleanText(spec.payer || "").slice(0, 60), recipient: spec.recipient || "self", qualityKind: spec.quality || "clear", corrected: !!spec.corrected, channel: channel || "text", at: new Date(S.now), state: "stored", findings: [], reasons: [], versions: [], image: spec.image || null, pages: spec.pages || null, read: spec.read || null, recipientName: spec.recipientName || "", missingSpec: spec.missing || [], part: spec.part || null, pageOf: spec.pageOf || null };
     S.docs.push(d); if (e) e.unusable = 0;
     if (e && masterFirst()) d.master = { at: new Date(S.now), place: "incoming" };   // the original goes to the firm's own storage first; checking happens on Tallyhound's working copy
     if (e && !access().ok && channel !== "staff") { d.reasons = ["Arrived while the firm was not collecting. Stored, not checked."]; if (opt && opt.parent) opt.parent.attachments.push(d.id); else S.msgs.push({ id: id("m"), engId: e.id, dir: "in", kind: "client", body: "[a file, while the firm was not collecting]", channel: channel || "text", at: new Date(S.now), docId: d.id }); awayReply(e, c); return d; }
@@ -1626,34 +1628,34 @@
     return inter / Math.max(A.size, B.size) >= 0.6;
   }
   function decide(d, e, c) {
-    const F = FORMS[d.form] || FORMS.OTHER, items = itemsOf(e.id);
+    const F = FORMS[d.form] || FORMS.OTHER, items = itemsOf(e.id), V = verdict(d).facts;   // the three checks, from the one place they are computed
     const review = (reason, why) => { d.state = "in_review"; d.reasons.push(why); addTask({ kind: "document", reason, engId: e.id, docId: d.id }); if (reason !== "Wrong person") send(e, "M12", {});   /* SNF-2: nothing is said to a client about a document in someone else's name; a person looks first */ timeline(e, "Document sent to review: " + reason); };
     // QA review: a W-2 for someone else from the same employer is not a duplicate of the client's own. Nor is a spouse's.
     const who = (x) => (["self", "spouse"].includes(x.recipient) ? x.recipient : null);
     const dup = d.recipient === "other" ? null : S.docs.find((x) => x !== d && x.engId === e.id && x.state === "accepted" && x.form === d.form && x.year === d.year && payerMatch(x.payer, d.payer) && !(who(x) && who(d) && who(x) !== who(d)));
     // A corrected form replaces the copy received earlier. The preparer is told, because the figures may have changed.
-    if (dup && d.corrected && !dup.corrected && d.form !== "OTHER" && d.quality >= S.firm.qualityMin) {
+    if (dup && d.corrected && !dup.corrected && !V.other && !V.unreadable) {
       dup.state = "duplicate"; dup.supersededBy = d.id; dup.reasons.push("Replaced by a corrected copy."); d.reasons.push("A corrected copy. It replaces the one received " + dlabel(dup.at) + ".");
       d.state = "accepted"; d.itemId = dup.itemId; const it0 = S.items.find((i) => i.id === dup.itemId); if (it0) it0.docId = d.id;
       alertx(e, "medium", "corrected", c.first + " " + c.last + " sent a corrected " + F.plain + (d.payer ? " from " + d.payer : "") + ". It replaces the earlier copy. If the return is under way, check the figures.", "cf" + d.id);
       timeline(e, "Corrected " + d.form + " received. It replaces the earlier copy"); send(e, "M27", {}); return;
     }
-    if (dup && d.form !== "OTHER") { d.state = "duplicate"; d.reasons.push("Same form, year and payer as a document already accepted."); send(e, "M11", {}); timeline(e, "Duplicate " + d.form + " ignored"); return; }
-    if (d.quality < S.firm.qualityMin) {
+    if (dup && !V.other) { d.state = "duplicate"; d.reasons.push("Same form, year and payer as a document already accepted."); send(e, "M11", {}); timeline(e, "Duplicate " + d.form + " ignored"); return; }
+    if (V.unreadable) {
       e.illeg = (e.illeg || 0) + 1; d.findings.push("illegible");
       if (e.illeg <= 2) { d.state = "rejected"; d.reasons.push("Key boxes could not be read (quality " + d.quality.toFixed(2) + ")."); send(e, e.illeg === 1 ? "M8" : "M8L", {}); timeline(e, "Unreadable photo: client re-asked"); return; }
       return review("Low confidence", "Three unreadable attempts.");
     }
-    if (d.recipient === "other") { d.findings.push("wrong_person"); return review("Wrong person", "The name on the document matches nobody on this return."); }
-    if (d.form === "OTHER") {
+    if (V.wrongPerson) { d.findings.push("wrong_person"); return review("Wrong person", "The name on the document matches nobody on this return."); }
+    if (V.other) {
       d.findings.push("other_document"); const cu = items.filter((i) => i.custom && OPEN.includes(i.state)), best = bestCustom(d, cu);
       if (best) { d.matchItem = best.id; return review("Custom request", (cu.length === 1 ? "The only custom request open is" : "Closest custom request:") + " " + best.custom + ". Confirm the match."); }
       return review("Other document", cu.length ? "Not a standard form, and it does not clearly match any of the " + cu.length + " custom requests." : "Not one of the forms we check automatically.");
     }
-    if (d.conf < S.firm.acceptAt) return review("Low confidence", "Confidence " + d.conf.toFixed(2) + " is under the bar of " + S.firm.acceptAt + ".");
+    if (V.unsure) return review("Low confidence", "Confidence " + d.conf.toFixed(2) + " is under the bar of " + S.firm.acceptAt + ".");
     // Audit: no year read off the page is not a wrong year. T.verdict calls it "not found", so a person looks rather than the client being told it is for "0".
-    if (!d.year) return review("Low confidence", "No tax year could be read on the page.");
-    if (d.year !== expectYear(d.form, e)) {
+    if (V.noYear) return review("Low confidence", "No tax year could be read on the page.");
+    if (V.wrongYear) {
       d.state = "rejected"; d.findings.push("wrong_year"); d.reasons.push("The form is for " + d.year + ". This return is for " + e.year + ".");
       const it = items.find((i) => i.form === d.form && OPEN.includes(i.state)) || { form: d.form, payer: d.payer };
       send(e, "M7", { item: it, doc_year: d.year }); timeline(e, "Wrong year (" + d.year + "): client re-asked"); return;
@@ -1666,7 +1668,7 @@
       if (same && d.payer) { it = same; d.issuerDiffers = { was: same.payer, now: d.payer }; d.reasons.push("From " + d.payer + ", where the list said " + same.payer + ". Filed against that item; check the issuer."); alertx(e, "low", "issuer_differs", c.first + " " + c.last + " sent a " + formDisplay(d.form) + " from " + d.payer + ", where the list said " + same.payer + ". It was filed against that item.", "id" + d.id); }
       else if (!items.some((i) => i.form === d.form && i.state === "received")) return review("Not on the checklist", "A " + formDisplay(d.form) + (d.payer ? " from " + d.payer : "") + " is not on " + c.first + "'s list. Accept it to add it, or discard it.");
     }
-    const gaps = S.firm.docCheck === false ? [] : (d.elements || []).filter((x) => x.status !== "present" && x.required);
+    const gaps = V.gaps;
     if (gaps.length) {
       if (!it) { it = { id: id("i"), engId: e.id, form: d.form, payer: d.payer, state: "expected", source: "arrived", isNew: true }; S.items.push(it); }
       if (!it.payer) it.payer = d.payer;
@@ -1766,6 +1768,12 @@
   }
   /** A new email address for a client, from the Details tab (QA review). Checked, lower-cased; an address that asked to stop anywhere is refused.
       A different address the client gave the firm starts letters again; the same address stays stopped. */
+  function docPayer(v) {
+    const t = cleanText(String(v || "").replace(/[\u0000-\u001f]/g, " ")).replace(/\s+/g, " ").trim();
+    if (!t || /[<>{}]/.test(String(v)) || t.length > 60 || badName(t) || /[!?;:=*_#|\\\[\]]/.test(t) || t.split(" ").length > 8) return "";
+    const low = t.toLowerCase(); if (BLOCK.some((w) => new RegExp("\\b" + w + "\\b").test(low)) || /\b(call|click|visit|send|pay|reply|urgent|password|verify)\b/.test(low)) return "";
+    return t;
+  }
   function badName(v) { return /https?:|www\.|@|:\/\/|\b[a-z0-9-]{2,}\.[a-z]{2,}\b/i.test(String(v || "")); }   // "St. John" and "Jr." pass; "evil.example" does not
   function addressStopped(email) { const a = String(email || "").trim().toLowerCase(); if (!a) return false; const stopped = (x) => (x.emailOff && !x.bounced && String(x.email || "").toLowerCase() === a) || (x.stoppedEmails || []).includes(a); return S.clients.some((x) => stopped(x) || (x.contacts || []).some(stopped)); }
   function setEmail(cid, email) {
@@ -3081,23 +3089,32 @@
   /* The three questions every document must pass. Used by the screen, the log and the client message. */
   function verdict(d) {
     const e = d.engId ? eng(d.engId) : null, c = d.clientId ? client(d.clientId) : null, F = FORMS[d.form] || FORMS.OTHER, r = (ok, why) => ({ ok, why });
-    const clear = d.quality == null ? r(null, "Not checked yet") : d.quality >= S.firm.qualityMin ? r(true, "Every key box can be read") : r(false, "Parts of the page cannot be read");
+    // The facts behind the three checks, worked out here and nowhere else (CLAUDE.md). decide() acts on them in its own order; the screens show them.
+    const f = {
+      unreadable: d.quality != null && d.quality < S.firm.qualityMin,
+      other: d.form === "OTHER",
+      wrongPerson: d.recipient === "other",
+      unsure: d.conf != null && d.conf < S.firm.acceptAt,
+      noYear: d.form !== "OTHER" && !d.year,
+      wrongYear: !!(e && d.form !== "OTHER" && d.year && d.year !== expectYear(d.form, e)),
+      gaps: S.firm.docCheck === false ? [] : (d.elements || []).filter((x) => x.required && !["present", "supplied"].includes(x.status))
+    };
+    const clear = d.quality == null ? r(null, "Not checked yet") : f.unreadable ? r(false, "Parts of the page cannot be read") : r(true, "Every key box can be read");
     let doc;
-    if (d.form === "OTHER") doc = r(false, "Not a form on any checklist");
+    if (f.other) doc = r(false, "Not a form on any checklist");
     else if (d.state === "duplicate") doc = r(false, "Already have this one");
-    else if (e && d.year && d.year !== expectYear(d.form, e)) doc = r(false, "It is for " + d.year + ", not " + expectYear(d.form, e));
-    else if (!d.year && d.read) doc = r(null, "Tax year not found on the page");
-    else if (clear.ok === false) doc = r(null, "Cannot tell until the page is readable");
-    else if (d.conf != null && d.conf < S.firm.acceptAt) doc = r(null, "Not sure enough to file it without a look");
+    else if (f.wrongYear) doc = r(false, "It is for " + d.year + ", not " + expectYear(d.form, e));
+    else if (f.noYear) doc = r(null, "Tax year not found on the page");
+    else if (f.unreadable) doc = r(null, "Cannot tell until the page is readable");
+    else if (f.unsure) doc = r(null, "Not sure enough to file it without a look");
     else { const it = d.itemId ? S.items.find((i) => i.id === d.itemId) : null; doc = r(true, F.plain + (d.year ? " for " + d.year : "") + (it && it.isNew ? ", not on the checklist so it was added" : "")); }
     let info;
-    const gaps = (d.elements || []).filter((x) => x.status === "missing" && x.required);
-    if (d.recipient === "other") info = r(false, "The name matches nobody on this return");
-    else if (gaps.length && S.firm.docCheck !== false) info = r(false, "Missing " + gaps.map((x) => x.label.charAt(0).toLowerCase() + x.label.slice(1)).join("; "));
-    else if (clear.ok === false) info = r(null, "Cannot tell until the page is readable");
+    if (f.wrongPerson) info = r(false, "The name matches nobody on this return");
+    else if (f.gaps.length) info = r(false, "Missing " + f.gaps.map((x) => x.label.charAt(0).toLowerCase() + x.label.slice(1)).join("; "));
+    else if (f.unreadable) info = r(null, "Cannot tell until the page is readable");
     else info = r(true, (c ? "Name matches" : "Name not checked") + ((d.elements || []).length ? ", every required part is present" : ""));
     const all = [doc, info, clear], pass = all.every((x) => x.ok === true), fail = all.some((x) => x.ok === false);
-    return { doc, info, clear, pass, fail, label: pass ? "Passed all three checks" : fail ? "Failed a check" : "Needs a look" };
+    return { doc, info, clear, pass, fail, facts: f, label: pass ? "Passed all three checks" : fail ? "Failed a check" : "Needs a look" };
   }
   function pipeline() {
     const live = S.engs.filter((e) => e.status !== "closed"), n = (f) => live.filter(f).length;
@@ -3122,7 +3139,7 @@
     if (e.status === "complete" && open) { e.status = "in_progress"; e.completedAt = null; e.step = 0; if (!e.next) e.next = nextAllowed(S.now); timeline(e, "Reopened: a document is outstanding again"); }
     else if (["in_progress", "stuck"].includes(e.status) && !open && any) { if (checkComplete(e)) finished(e); }
   }
-  window.TH = { badName, addressStopped, langOf, setEmail, contactReply, contactBounced, contactByAddress, importBegin, importMap, importDecide, importRecord, importPlace, importBuild, importApprove, importView, importsOpen, IMPORT_FIELDS, IMPORT_MAX_ROWS, stopContact, contactByEmailKey, cleanText, cleanFinding, attachRecord, confirmRecord, dropRecord, uploadList, laterItems, contactLink, listOf, buildList, sortList, tickItem, setIssuer, addCatalogItem, itemNeeded, rulePrecision, RULE_TEXT, approveList, approveMany, approveReady, setSeason, noteForPreparer, addNote, addContact2, assignItem, NEWS, clientNews, SOURCES, ONE_TIME, CATALOG, CATALOG_GROUPS, CATALOG_SEASON, RULES_VERSION, catalog, askPhrase, setCatalog, FIRM_RULES, firmRule, setFirmRule, payerShown, setAlias, aliasKey, pilotMeasures, PILOT, letterPreview, workDays, WORKDAYS_DEFAULT, LETTER_HOUR, attachmentWaiting, emailBounced, mirrorWant, MIRROR_STATUS, dayKey, sentToday, restartRun, letterSoon, inboundReply, portalLater, uploadResult, agreement, setConfirmAll, CONFIRM_MIN_DOCS, CONFIRM_MIN_AGREE, LETTERS, isWorkDay, nextMorning, addWorkDays, setWorkDays, letterItems, itemTitle, senderFor, setMailbox, setMailCap, setClientSendMode, letterCheck, linkFind, linkState, rotateLink, revokeLink, seasonLink, MAIL_CAP, LETTER, released, panelOf, PANEL, traceOf, TRACE_STEPS, keepTrace, activity, LIFE_SUGGEST, suggestFor, dumpOne, setDuty, cantReach, BARK_TARGETS, BARK_DEFAULT, CALL_OUTCOMES, setHold, askNow, holdOf, heldUntil, releaseOf, usualIssue, USUAL, formDisplay, filedName, SEND_HOUR_MIN_REPLIES, bestHour, SLOW_ITEM_ASKS, memoryWrite, memoryOf, clearMemory, setMemory, keepRemoved, confirmRemoved, addTask, BARK_KINDS, BARK_BATCH_MIN, BARK_SETTLE_MIN, REVIEW_OVERDUE_HOURS, barkRoute, barkDue, barkHeld, barkRead, barkWords, setMyBarks, setBarkRules, setStaffHours, staffHours, V2, WAIVE_REASONS, LASTING, CHANGE_WORDS, LATER_MAX_DAYS, ALREADY_SENT_LOOKBACK_DAYS, replyV2, setSpouse, VOICES, VOICE_TPL, VOICE_FIXED, voiceFor, setVoice, setClientVoice, setSignOff, previewVoice, verified, CADENCE_PRESETS, gapsOf, cadenceFor, setIntensity, setClientIntensity, undiscard, setClosedDays, startMany, deletionEvidence, setCallOk, plans, quoteFor, areaZone, zoneFor, addContact, removeContact, planEnded, setLine, isLandline, RETURNS, returnType, registerSender, markHeadsUp, masterFirst, setVerified, recordConsent, listForms, FIRMCHECK, scrub, retain, setRetain, retentionSweep, deleteDocsNow, dataMap, strip, hasContent, RETAIN_DEFAULT, RETAIN_LIMIT, skipQuestions, CHECKIN_WAIT_DAYS, segs, meter, usage, canRead, pauseLeft, pauseUsed, trialRoom, TRIAL_CLIENTS, TRIAL_DOCS, PAUSE_MAX_DAYS, FAIR, RATES, inboundUnusable, PLANS, TRIAL_DAYS, billing, access, planFor, choosePlan, pauseSeason, resumeNow, staffDoc, inboundBundle, topicsIn, setCustomEs, needsSpanish, rollForward, rollSeason, history, setupTime, bestCustom, customSuggest, PAYERQ, CHECKQ, checkinPrefill, sendCheckin, checkinPlan, checkinDone, applyCheckin, setZone, zoneOf, tzOff, allowedC, ZONES, ZNAME, addFromPrior, templates, saveTemplate, removeTemplate, applyTemplate, addClient, verdict, pipeline, CHECK_TPL,
+  window.TH = { docPayer, badName, addressStopped, langOf, setEmail, contactReply, contactBounced, contactByAddress, importBegin, importMap, importDecide, importRecord, importPlace, importBuild, importApprove, importView, importsOpen, IMPORT_FIELDS, IMPORT_MAX_ROWS, stopContact, contactByEmailKey, cleanText, cleanFinding, attachRecord, confirmRecord, dropRecord, uploadList, laterItems, contactLink, listOf, buildList, sortList, tickItem, setIssuer, addCatalogItem, itemNeeded, rulePrecision, RULE_TEXT, approveList, approveMany, approveReady, setSeason, noteForPreparer, addNote, addContact2, assignItem, NEWS, clientNews, SOURCES, ONE_TIME, CATALOG, CATALOG_GROUPS, CATALOG_SEASON, RULES_VERSION, catalog, askPhrase, setCatalog, FIRM_RULES, firmRule, setFirmRule, payerShown, setAlias, aliasKey, pilotMeasures, PILOT, letterPreview, workDays, WORKDAYS_DEFAULT, LETTER_HOUR, attachmentWaiting, emailBounced, mirrorWant, MIRROR_STATUS, dayKey, sentToday, restartRun, letterSoon, inboundReply, portalLater, uploadResult, agreement, setConfirmAll, CONFIRM_MIN_DOCS, CONFIRM_MIN_AGREE, LETTERS, isWorkDay, nextMorning, addWorkDays, setWorkDays, letterItems, itemTitle, senderFor, setMailbox, setMailCap, setClientSendMode, letterCheck, linkFind, linkState, rotateLink, revokeLink, seasonLink, MAIL_CAP, LETTER, released, panelOf, PANEL, traceOf, TRACE_STEPS, keepTrace, activity, LIFE_SUGGEST, suggestFor, dumpOne, setDuty, cantReach, BARK_TARGETS, BARK_DEFAULT, CALL_OUTCOMES, setHold, askNow, holdOf, heldUntil, releaseOf, usualIssue, USUAL, formDisplay, filedName, SEND_HOUR_MIN_REPLIES, bestHour, SLOW_ITEM_ASKS, memoryWrite, memoryOf, clearMemory, setMemory, keepRemoved, confirmRemoved, addTask, BARK_KINDS, BARK_BATCH_MIN, BARK_SETTLE_MIN, REVIEW_OVERDUE_HOURS, barkRoute, barkDue, barkHeld, barkRead, barkWords, setMyBarks, setBarkRules, setStaffHours, staffHours, V2, WAIVE_REASONS, LASTING, CHANGE_WORDS, LATER_MAX_DAYS, ALREADY_SENT_LOOKBACK_DAYS, replyV2, setSpouse, VOICES, VOICE_TPL, VOICE_FIXED, voiceFor, setVoice, setClientVoice, setSignOff, previewVoice, verified, CADENCE_PRESETS, gapsOf, cadenceFor, setIntensity, setClientIntensity, undiscard, setClosedDays, startMany, deletionEvidence, setCallOk, plans, quoteFor, areaZone, zoneFor, addContact, removeContact, planEnded, setLine, isLandline, RETURNS, returnType, registerSender, markHeadsUp, masterFirst, setVerified, recordConsent, listForms, FIRMCHECK, scrub, retain, setRetain, retentionSweep, deleteDocsNow, dataMap, strip, hasContent, RETAIN_DEFAULT, RETAIN_LIMIT, skipQuestions, CHECKIN_WAIT_DAYS, segs, meter, usage, canRead, pauseLeft, pauseUsed, trialRoom, TRIAL_CLIENTS, TRIAL_DOCS, PAUSE_MAX_DAYS, FAIR, RATES, inboundUnusable, PLANS, TRIAL_DAYS, billing, access, planFor, choosePlan, pauseSeason, resumeNow, staffDoc, inboundBundle, topicsIn, setCustomEs, needsSpanish, rollForward, rollSeason, history, setupTime, bestCustom, customSuggest, PAYERQ, CHECKQ, checkinPrefill, sendCheckin, checkinPlan, checkinDone, applyCheckin, setZone, zoneOf, tzOff, allowedC, ZONES, ZNAME, addFromPrior, templates, saveTemplate, removeTemplate, applyTemplate, addClient, verdict, pipeline, CHECK_TPL,
     dump, load, blank, setNow, setUser, linkFor, linkLive, LINK_DAYS, consentFromPage, declineTexts, stopEmail, unsubscribeLink, CONSENT_WORDING,
     get S() { return S; }, FORMS, TPL, TPL_USE, QUESTIONS, STUCK, DAY, HOUR, MIN,
     client, eng, engOf, itemsOf, openItems, progress, fill, outputCheck, channelFor, allowed, nextAllowed, live, nextItem,

@@ -113,6 +113,8 @@ Designed, not rehearsed (T-109):
 
 ## What has and has not been tested
 
+**Known exceptions, by choice.** A sign-up request (a prospect's own name, firm name and email) is kept unsealed for at most an hour, because no firm key exists until the firm does; it is deleted when the link is used or expires. Prior-year PDFs are read in a worker thread with a 20-second and 512 MB limit (`apps/server/src/readsafe.ts`), so a file built to hang the reader costs one worker and an "unreadable" answer. An issuer name the model reads off a document is kept only if it is a plain name (`docPayer` in the engine): no link, no address, no long number, no instruction.
+
 Tested in this kit: scrubbing, the import filter, every retention path, deletion while paused, encryption round trips and tampering, firm-to-firm key separation, key destruction, real deletion of stored bytes with retry, sender checks, forwarded mail, the unknown-sender cap. The fuzz tool runs 200 random seasons and checks after every step that no ID number was stored and nothing outlived its time.
 
 Tested on a real PostgreSQL 18 server in round 15: the schema, the row lock and 80 simultaneous events from two servers. Not tested: anything against the real cloud key service, real Twilio or mail webhooks, sign-in, the storage connectors. No outside party has reviewed any of it.

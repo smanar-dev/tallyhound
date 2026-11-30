@@ -26,7 +26,7 @@ import { pdfCount, pdfCut, pdfPage, ready } from "./files.ts";
 import { registerPublic, type PublicDeps } from "./public.ts";
 import type { PrepareOpts } from "./kit.ts";
 import { planFor } from "./plan.ts";
-import { readPdf } from "./reader.ts";
+import { readPdfSafe } from "./readsafe.ts";
 import { xlsxToCsv, XLSX_MAX_BYTES } from "./xlsx.ts";
 
 export interface ServerDeps {
@@ -231,7 +231,7 @@ export async function buildServer(d: ServerDeps): Promise<FastifyInstance> {
   f.post("/api/imports/:id/read", { preHandler: full, bodyLimit: MAX_UPLOAD }, async (req, reply) => {
     const u = req.who!.user, bid = (req.params as { id: string }).id, q = req.query as { name?: string; n?: string }; if (u.role === "read_only") return reply.code(403).send({ error: "role", message: NO.read_only });
     if (!Buffer.isBuffer(req.body) || !req.body.length) return reply.code(400).send({ error: "bad_request", message: "Choose a PDF first." });
-    let read: import("./reader.ts").ReadResult & { by?: string } = await readPdf(new Uint8Array(req.body)); const name = str(q.name).slice(0, 200) || "file.pdf";
+    let read: import("./reader.ts").ReadResult & { by?: string } = await readPdfSafe(new Uint8Array(req.body)); const name = str(q.name).slice(0, 200) || "file.pdf";
     // A scan, or nothing the rules know: the model's reading, limited to names from fixed lists, for a person to confirm.
     if (read.status !== "read" && d.readModel) { const m = await d.readModel(u.firmId, req.body, read.status === "unreadable" ? "unreadable" : "nothing_found").catch(() => null); if (m && m.findings.length) read = m; }
     const r = await d.app.staff(u.firmId, u.id, (T: Engine) => T.importRecord(bid, { file: name, kind: read.kind, status: read.status, by: read.by || "rules", where: "server", findings: read.findings }, q.n ? +q.n : null));
@@ -241,7 +241,7 @@ export async function buildServer(d: ServerDeps): Promise<FastifyInstance> {
   f.post("/api/clients/:id/records", { preHandler: full, bodyLimit: MAX_UPLOAD }, async (req, reply) => {
     const u = req.who!.user, eid = (req.params as { id: string }).id, name = str((req.query as { name?: string }).name).slice(0, 200) || "file.pdf"; if (u.role === "read_only") return reply.code(403).send({ error: "role", message: NO.read_only });
     if (!Buffer.isBuffer(req.body) || !req.body.length) return reply.code(400).send({ error: "bad_request", message: "Choose a PDF first." });
-    let read: import("./reader.ts").ReadResult & { by?: string } = await readPdf(new Uint8Array(req.body));
+    let read: import("./reader.ts").ReadResult & { by?: string } = await readPdfSafe(new Uint8Array(req.body));
     if (read.status !== "read" && d.readModel) { const m = await d.readModel(u.firmId, req.body, read.status === "unreadable" ? "unreadable" : "nothing_found").catch(() => null); if (m && m.findings.length) read = m; }
     const r = await d.app.staff(u.firmId, u.id, (T: Engine) => { if (!T.eng(eid)) return null; const x = T.attachRecord(eid, { file: name, kind: read.kind, status: read.status, by: read.by || "rules", where: "server", findings: read.findings }); if (x && T.listOf(eid).status !== "approved") T.buildList(eid); return x; });
     if (!r) return reply.code(404).send({ error: "no_client", message: "That client is not on your list." }); return reply.header("cache-control", "no-store").send({ record: r.id, kind: r.kind, status: r.status, found: r.findings.length });
