@@ -3,7 +3,7 @@ import { after } from "node:test";
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
 import sharp from "sharp";
-import { closeBrowser, PHOTO, scene } from "./world.ts";
+import { closeBrowser, emailFirm, PHOTO, scene } from "./world.ts";
 import type { Engine } from "../../server/src/kit.ts";
 
 after(closeBrowser);
@@ -82,3 +82,43 @@ scene("the upload page with scripts: a line per file, a warning before a dark ph
     assert.deepEqual(errors.filter((e) => !/ERR_INTERNET_DISCONNECTED/.test(e) && !/status of 404/.test(e)), [], "nothing failed except the request made while offline");
   } finally { await b.close(); }
 });
+
+// The email-first upload page (docs/V2.md section 6): one file box per document, so the chosen file shows beside the document it is for.
+const linkOf = (W: { email: { sent: unknown[] } }, to: string) => /\/u\/([A-Za-z0-9_-]+)/.exec((W.email.sent as { to: string; body: string }[]).find((m) => m.to === to)!.body)![1]!;
+scene("email-first upload page with no script: each document has its own file box, the chosen file shows beside it, and the page says what was found", async (W) => {
+  const { firmId } = await emailFirm(W), link = linkOf(W, "maria@x.example");
+  const b = await chromium.launch(), ctx = await b.newContext({ viewport: { width: 390, height: 844 }, javaScriptEnabled: false }), page = await ctx.newPage(), errors: string[] = [];
+  page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
+  try {
+    const first = await page.goto(W.url + "/u/" + link); assert.equal(first!.headers()["set-cookie"], undefined, "the page set a cookie");
+    assert.equal(await page.locator("form.up").count(), 3, "a box for each of the two documents and one for anything else");
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth).catch(() => true), true, "the page scrolls sideways");
+    for (const el of await page.locator("form.up input[type=file], form.up button, summary, .owed details button").all()) { const bb = await el.boundingBox(); if (bb && bb.height > 0) assert.ok(bb.height >= 44, "every tap target is at least 44 px tall"); }   // a button inside a closed "I don't have this one" has no box yet
+    const w2 = page.locator(".owed li", { hasText: "W-2 from Acme Logistics" }), other = page.locator(".owed li", { hasText: "1098 from Hillcrest Mortgage" });
+    await w2.locator("input[type=file]").setInputFiles({ name: "my-w2.jpg", mimeType: "image/jpeg", buffer: PHOTO });
+    assert.match(await w2.locator("input[type=file]").inputValue(), /my-w2\.jpg$/, "the chosen file does not show beside its document"); assert.equal(await other.locator("input[type=file]").inputValue(), "");
+    assert.equal(await page.locator("form.up input[name=item]").count(), 0, "an upload form tells the server which document it is");
+    await w2.getByRole("button", { name: "Send", exact: true }).click(); await page.waitForURL(/\?up=[0-9a-f]{24}$/);   // the page says "checking", or the answer already, and reloads itself until it has one
+    await W.inbox.drain(); await W.worker.pass(); await page.reload();
+    await page.getByText("Got it: W-2 from Acme Logistics.").waitFor(); assert.equal(await page.locator(".owed li", { hasText: "W-2 from Acme Logistics" }).count(), 0, "a document that arrived is still asked for");
+    assert.equal(await page.locator(".owed li", { hasText: "1098 from Hillcrest Mortgage" }).count(), 1); assert.ok(!/@|\(615\)/.test(text(await page.locator("main").textContent()).replace(/\(615\) 555-0100/g, "")), "an address or a number shows");
+    const T: Engine = await W.state(firmId); assert.equal(T.S.docs.filter((d: { state: string }) => d.state === "accepted").length, 1);
+    assert.deepEqual(errors, [], "nothing was blocked and nothing failed to load");
+  } finally { await b.close(); }
+}, { letters: true });
+scene("email-first upload page with scripts: a file goes when chosen, its result shows where it was chosen, and a document that arrived leaves the list with its answer kept", async (W) => {
+  await emailFirm(W); const link = linkOf(W, "maria@x.example");
+  const b = await chromium.launch(), page = await (await b.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })).newPage(), errors: string[] = [];
+  page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); }); page.on("pageerror", (e) => errors.push(String(e)));
+  try {
+    await page.goto(W.url + "/u/" + link); await page.locator("form.up.js").first().waitFor(); assert.equal(await page.locator("form.up.js").count(), 3);
+    assert.equal(await page.locator("form.up").getByRole("button", { name: "Send", exact: true }).first().isVisible(), false, "no Send button: files go when chosen");
+    const w2 = page.locator(".owed li", { hasText: "W-2 from Acme Logistics" });
+    await w2.locator("input[type=file]").setInputFiles({ name: "my-w2.jpg", mimeType: "image/jpeg", buffer: PHOTO }); await w2.locator(".row").waitFor();
+    await W.inbox.drain(); await W.worker.pass();
+    await page.locator("#justsent .row.done").waitFor({ timeout: 20000 }); assert.match(text(await page.locator("#justsent").textContent()), /my-w2\.jpg ?✓ Got it: W-2 from Acme Logistics\./);
+    assert.equal(await page.locator(".owed li", { hasText: "W-2 from Acme Logistics" }).count(), 0); assert.equal(await page.locator(".owed li", { hasText: "1098 from Hillcrest Mortgage" }).count(), 1);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, "the page scrolls sideways");
+    assert.deepEqual(errors, [], "nothing was blocked and nothing failed to load");
+  } finally { await b.close(); }
+}, { letters: true });

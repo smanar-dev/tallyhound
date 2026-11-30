@@ -78,12 +78,12 @@ for (const kind of KINDS) {
     // The upload page: the firm, the first name and the two documents, and nothing else about the client.
     const u = await x.linkOf(), page = await H.server.inject({ method: "GET", url: u }); assert.equal(page.statusCode, 200); const t = words(page.body);
     assert.match(t, /Hi Maria .*Test CPAs 1 still needs W-2 from Acme Logistics .*1098 from Hillcrest Mortgage/); assert.ok(!/maria@|Garcia|pat@|@x\.example/.test(page.body), "the page shows more than a first name"); assert.equal(page.headers["set-cookie"], undefined);
-    assert.equal((page.body.match(/Take photo/g) || []).length, 2); assert.match(page.body, /I don't have this one|I don&#x27;t have this one/);
+    assert.equal((page.body.match(/<form class="up"/g) || []).length, 3, "one file box for each document and one for anything else"); assert.ok(!/name="item"[^>]*>\s*<input[^>]*type="file"/.test(page.body) && !/<form class="up"[^>]*>(?:(?!<\/form>).)*name="item"/.test(page.body), "an upload form says which document it is for"); assert.match(page.body, /I don't have this one|I don&#x27;t have this one/);
     // A file Tallyhound cannot open is answered at once, in words, and nothing is stored (QA review).
     const txt = await x.upload(u, [["notes.txt", "text/plain", Buffer.from("hello")]]); assert.equal(txt.statusCode, 415); assert.match(words(txt.body), /We can't open that kind of file\. A photo \(JPG, PNG or HEIC\) or a PDF works\./);
     // A clean W-2: stored, sniffed, and the page says so.
     const up = await x.upload(u, [["w2.jpg", "image/jpeg", JPEG]]); assert.equal(up.statusCode, 303); const loc = String(up.headers.location); assert.match(loc, /\?up=[0-9a-f]{24}$/);
-    await H.inbox.drain(); await H.worker.pass(); const res = await H.server.inject({ method: "GET", url: loc }); assert.match(words(res.body), /What you just sent Got it: W-2 from Acme Logistics\./); assert.ok(!/W-2 from Acme Logistics Take photo/.test(words(res.body)), "a document that passed is still asked for");
+    await H.inbox.drain(); await H.worker.pass(); const res = await H.server.inject({ method: "GET", url: loc }); assert.match(words(res.body), /What you just sent Got it: W-2 from Acme Logistics\./); assert.ok(!/W-2 from Acme Logistics A photo or PDF of it/.test(words(res.body)), "a document that passed is still asked for");
     const rj = (await H.server.inject({ method: "GET", url: u + "/result?up=" + loc.split("up=")[1] })).json(); assert.equal(rj.received.length, 1, "the page is not told which item came off the list"); assert.deepEqual({ done: rj.done, lines: rj.lines }, { done: true, lines: [{ ok: true, text: "Got it: W-2 from Acme Logistics." }] });
     assert.deepEqual([...H.layer.tasks.values()].map((t) => [t.title, t.status]).sort(), [["1098 from Hillcrest Mortgage", "Open"], ["W-2 from Acme Logistics", "Done"]]);
     // Last year's mortgage statement: the fix sentence, not counted, still open in the layer.
@@ -183,6 +183,10 @@ test("v2 scenario 13: the mail layer's name is in no email, on no page and in no
   // TH-NTR-1, TH-WLB-4: only the place the service is assembled imports the adapter.
   const src = walk(join(ROOT, "apps/server/src")).concat(walk(join(ROOT, "packages"))).filter((p) => /\.(ts|js)$/.test(p) && !p.includes("integrations/neeter"));
   for (const p of src) { const t = readFileSync(p, "utf8"); if (/from "[^"]*integrations\/neeter/.test(t)) assert.ok(p.endsWith("apps/server/src/runtime.ts"), p + " imports the adapter"); }
+  // Audit: outside the adapter's folder and runtime.ts the name appears only as an address: the adapter's folder, the docs folder, the webhook path.
+  // Operator tooling and the database's own files say "mail layer".
+  const asPath = /integrations\/neeter|docs\/neeter|\/hooks\/neeter/gi, elsewhere = src.filter((p) => !p.endsWith("apps/server/src/runtime.ts")).concat(walk(join(ROOT, "db")), [join(ROOT, "Dockerfile")]);
+  for (const p of elsewhere) assert.ok(!/neeter/i.test(readFileSync(p, "utf8").replace(asPath, "")), "the layer is named in " + p);
   await H.close();
 });
 

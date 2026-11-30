@@ -1,13 +1,18 @@
 /* The upload page, when the phone runs scripts: each file goes as soon as it is chosen, with its own progress line, a
    warning before a photo that is too dark or washed out is sent, and a retry when the phone is offline.
-   Without this file the same form posts in the ordinary way. Nothing here reads or shows a document already sent. */
+   Without this file the same form posts in the ordinary way. Nothing here reads or shows a document already sent.
+   An email-first page has one small form per document and one for anything else: every one of them is wired the same way. */
 /* global window, document, navigator, FormData, XMLHttpRequest, URL, Image, setTimeout */
 (function () {
   "use strict";
-  var form = document.getElementById("send"), rows = document.getElementById("rows");
-  if (!form || !rows || !window.FormData || !window.XMLHttpRequest) return;
-  var MAX = 25 * 1024 * 1024, DARK = 35, WASHED = 245, queue = [], busy = false, thanked = false;
-  var inputs = form.querySelectorAll("input[type=file]"), cam = document.getElementById("cam");
+  var forms = document.querySelectorAll("form#send, form.up");
+  if (!forms.length || !window.FormData || !window.XMLHttpRequest) return;
+  var MAX = 25 * 1024 * 1024, DARK = 35, WASHED = 245, queue = [], busy = false;
+  for (var f = 0; f < forms.length; f++) wire(forms[f]);
+
+  function wire(form) {
+  var rows = form.querySelector("#rows, .rows"), thanked = false; if (!rows) return;
+  var inputs = form.querySelectorAll("input[type=file]"), cam = form.querySelector("#cam");
   form.className += " js";
 
   function el(tag, cls, text) { var n = document.createElement(tag); if (cls) n.className = cls; if (text) n.textContent = text; return n; }
@@ -37,7 +42,19 @@
     img.onerror = function () { end(null); }; setTimeout(function () { end(null); }, 4000); img.src = url;
   }
   // A document that arrived comes off the "still needs" list at once, so the page never says both "got it" and "still needs it".
-  function gone(ids) { for (var i = 0; ids && i < ids.length; i++) { var li = document.querySelector('li[data-item="' + String(ids[i]).replace(/[^a-z0-9_-]/gi, "") + '"]'); if (li && li.parentNode) li.parentNode.removeChild(li); } }
+  // What was said about the files sent from its own box moves to a "What you just sent" card first, so the answer is not lost with it.
+  function sentCard() {
+    var ul = document.getElementById("justsent"); if (ul) return ul;
+    var card = el("div", "card"), main = document.querySelector("main"), first = main.querySelector(".card"); card.setAttribute("role", "status");
+    card.appendChild(el("p", "muted small", "What you just sent")); ul = el("ul", "rows"); ul.id = "justsent"; card.appendChild(ul); main.insertBefore(card, first); return ul;
+  }
+  function gone(ids) {
+    for (var i = 0; ids && i < ids.length; i++) {
+      var li = document.querySelector('li[data-item="' + String(ids[i]).replace(/[^a-z0-9_-]/gi, "") + '"]'); if (!li || !li.parentNode) continue;
+      var kept = li.querySelectorAll(".row"), list = li.parentNode; for (var k = 0; k < kept.length; k++) sentCard().appendChild(kept[k]);
+      list.removeChild(li); if (!list.children.length && list.parentNode && list.parentNode.parentNode) list.parentNode.parentNode.removeChild(list.parentNode);
+    }
+  }
   // What the sniff test found for this file: one sentence from the server, asked for every few seconds for about a minute.
   function found(r, up, n) {
     var x = new XMLHttpRequest(); x.open("GET", form.action + "/result?up=" + encodeURIComponent(up)); x.setRequestHeader("x-tallyhound-client", "1");
@@ -56,7 +73,7 @@
     look(file, function (why) {
       if (!why) return send(r);
       say(r, "warn", why === "dark" ? "This photo looks too dark to read." : "This photo looks washed out.");
-      r.acts.appendChild(button("Retake", function () { rows.removeChild(r.li); (cam || inputs[0]).click(); }));
+      r.acts.appendChild(button("Retake", function () { if (r.li.parentNode) r.li.parentNode.removeChild(r.li); (cam || inputs[0]).click(); }));
       r.acts.appendChild(button("Send anyway", function () { send(r); }));
     });
   }
@@ -85,4 +102,5 @@
   }
   for (var i = 0; i < inputs.length; i++) inputs[i].addEventListener("change", function () { for (var k = 0; k < this.files.length; k++) add(this.files[k]); this.value = ""; });
   form.addEventListener("submit", function (e) { e.preventDefault(); });
+  }
 })();

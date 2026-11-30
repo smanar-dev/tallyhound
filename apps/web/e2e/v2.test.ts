@@ -65,10 +65,14 @@ scene("v2: while a person confirms every document, an upload that passed waits i
   const { firmId } = await emailFirm(W, { confirmAll: true }); let T: Engine = await W.state(firmId); const maria = T.S.engs[0];
   await W.app.clientUpload({ firmId, clientId: T.S.clients[0].id, files: [{ bytes: JPEG, contentType: "image/jpeg" }], providerId: "up-" + "c".repeat(24) });
   T = await W.state(firmId); const d = T.S.docs[0]; assert.equal(d.state, "accepted"); assert.equal(d.unconfirmed, true);
-  const page = await W.signIn("pat1@firm1.test"); await page.goto(W.url + "/needs-you?show=document"); const pane = page.locator(".rq > div").nth(1); await pane.getByText("Passed the sniff test.").waitFor();
+  const page = await W.signIn("pat1@firm1.test");
+  // "Send files to preparer" waits for a person too: a document nobody has confirmed is not offered for sending on.
+  await page.goto(W.url + "/clients/" + maria.id); await page.getByRole("heading", { name: "Maria Garcia" }).first().waitFor(); assert.equal(await page.getByRole("button", { name: "Send files to preparer" }).count(), 0, "files are offered before a person confirmed them");
+  await page.goto(W.url + "/needs-you?show=document"); const pane = page.locator(".rq > div").nth(1); await pane.getByText("Passed the sniff test.").waitFor();
   assert.match(text(await pane.textContent()), /The sniff test: passed/); assert.match(text(await pane.textContent()), /Look at it and agree, or overrule the sniff test\./);
   await pane.getByRole("button", { name: "Accept", exact: true }).click(); await page.getByText("Confirmed.", { exact: true }).waitFor();
   T = await W.state(firmId); assert.equal(T.S.docs[0].unconfirmed, undefined); assert.equal(T.agreement("W2").n, 1); assert.equal(T.agreement("W2").ok, 1); assert.equal(T.S.tasks.filter((t: any) => t.status === "open" && t.engId === maria.id).length, 0);
+  await page.goto(W.url + "/clients/" + maria.id); await page.getByRole("button", { name: "Send files to preparer" }).waitFor();
   // The count shows under Settings, Mailbox, where an owner can switch the check off.
   await page.goto(W.url + "/settings?tab=mailbox"); const row = page.locator("tr", { hasText: "W-2 wage statement" }); await row.waitFor(); assert.match(text(await row.textContent()), /1\s*100%\s*A person confirms each one/);
 }, { letters: true });
